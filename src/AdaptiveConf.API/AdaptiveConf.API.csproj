@@ -10,7 +10,6 @@
     <PackageReference Include="ElectronNET.Core" Version="0.6.0" />
     <PackageReference Include="ElectronNET.Core.AspNet" Version="0.6.0" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="8.0.33" />
-    <PackageReference Include="Microsoft.AspNetCore.SignalR" Version="1.2.14" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
   </ItemGroup>
 
