@@ -1,0 +1,10 @@
+<div id="divMessages">
+  @for (item of chatService.messages(); track $index) {
+    <p>{{ item }}</p>
+  }
+</div>
+<div>
+  <label id="lblMessage" for="tbMessage">Message: </label>
+  <input #messageInput id="tbMessage" type="text" />
+  <button id="btnSend" (click)="onSendMessage(messageInput.value)">Send</button>
+</div>

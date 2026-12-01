@@ -1,33 +1,45 @@
 import { Injectable, signal } from '@angular/core';
-import { HubConnection, HubConnectionBuilder } from '@microsoft/signalr';
-
-export interface ChatMessage {
-  username: string;
-  message: string;
-}
+import {
+  HubConnection,
+  HubConnectionBuilder,
+  HubConnectionState,
+  LogLevel,
+} from '@microsoft/signalr';
 
 @Injectable({ providedIn: 'root' })
 export class ChatService {
-  private readonly connection: HubConnection = new HubConnectionBuilder()
+  public messages = signal<string[]>([]);
+
+  connection: HubConnection = new HubConnectionBuilder()
     .withUrl('http://localhost:5150/hub')
-    .withAutomaticReconnect()
+    .configureLogging(LogLevel.Information)
     .build();
 
-  readonly messages = signal<ChatMessage[]>([]);
-
   constructor() {
-    // сервер викликає клієнта за назвою "messageReceived"
     this.connection.on('messageReceived', (username: string, message: string) => {
-      this.messages.update((list) => [...list, { username, message }]);
+      this.messages.update((curr) => [...curr, message]);
     });
   }
 
-  start(): Promise<void> {
-    return this.connection.start();
+  async start(): Promise<void> {
+    try {
+      await this.connection.start();
+      console.assert(this.connection.state === HubConnectionState.Connected);
+      console.log('SignalR Connected.');
+    } catch (err) {
+      console.assert(this.connection.state === HubConnectionState.Disconnected);
+      console.log(err);
+      setTimeout(() => this.start(), 5000);
+    }
   }
 
-  send(username: string, message: string): Promise<void> {
-    // викликаємо метод хаба NewMessage
-    return this.connection.invoke('NewMessage', username, message);
+  async sendMessage(message: string): Promise<void> {
+    const user = `User-${Math.random() * 1000}:`;
+
+    try {
+      await this.connection.invoke('NewMessage', user, message);
+    } catch (err) {
+      console.error(err);
+    }
   }
 }
