@@ -9,13 +9,9 @@ export class ChatComponent implements OnInit {
   chatService = inject(ChatService);
 
   ngOnInit(): void {
-    this.chatService
-      .start()
-      .then()
-      .catch(() => {
-        console.log('error');
-        throw new Error('Exception during starup');
-      });
+    this.chatService.start().catch((error) => {
+      console.log(`Error occured: ${error}`);
+    });
   }
 
   async onSendMessage(message: string) {
