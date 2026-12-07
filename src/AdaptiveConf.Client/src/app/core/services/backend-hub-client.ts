@@ -9,7 +9,14 @@ import { Subject } from 'rxjs';
 import { ConnectToPeerCommand, DisconnectFromPeerCommand, SetRoleCommand } from '../contracts/commands';
 import { FrontendClientMethods, FrontendHubMethods } from '../contracts/hub-methods';
 import { MetricsReport } from '../contracts/metrics-report';
-import { CreateRoomRequest, JoinResult, JoinRoomRequest } from '../contracts/requests';
+import { PeerMessage } from '../contracts/peer-message';
+import {
+  CreateRoomRequest,
+  IceServerConfig,
+  JoinResult,
+  JoinRoomRequest,
+  LinkStateReport,
+} from '../contracts/requests';
 import { NodeIdentity, RoomState } from '../contracts/room-state';
 import { SignalEnvelope } from '../contracts/signal-envelope';
 
@@ -19,14 +26,16 @@ export type BackendCommand =
   | { type: 'setRole'; command: SetRoleCommand }
   | { type: 'roomState'; state: RoomState };
 
-const DefaultBackendUrl = 'http://localhost:5150';
+// Бекенд слухає лише 127.0.0.1
+const DefaultBackendUrl = 'http://127.0.0.1:5150';
 const RetryDelayMs = 5000;
 
 // SignalR-клієнт до локального FrontendHubConnection. Лише транспорт: нічого не інжектить,
-// вхідні команди/стан віддає CommandHandler, віддалені сигнали — PeerManager (через підписку).
+// вхідні команди/стан віддає CommandHandler (і ControlChannel), віддалені сигнали — PeerManager,
+// PeerMessage «надіслати в мережу» — ControlChannel (через підписку).
 @Injectable({ providedIn: 'root' })
 export class BackendHubClient {
-  // Кожне вікно = свій вузол: адреса бекенду з ?backend=http://localhost:5151
+  // Кожне вікно = свій вузол: адреса бекенду з ?backend=http://127.0.0.1:5151
   readonly backendUrl = new URLSearchParams(window.location.search).get('backend') ?? DefaultBackendUrl;
 
   readonly connectionState = signal<HubConnectionState>(HubConnectionState.Disconnected);
@@ -35,6 +44,9 @@ export class BackendHubClient {
 
   readonly commands = new Subject<BackendCommand>();
   readonly signals = new Subject<SignalEnvelope>();
+  readonly toNetwork = new Subject<PeerMessage>();
+
+  private iceServers: Promise<RTCIceServer[]> | null = null;
 
   private readonly connection: HubConnection = new HubConnectionBuilder()
     .withUrl(`${this.backendUrl}/hubs/frontend`)
@@ -58,6 +70,7 @@ export class BackendHubClient {
     this.connection.on(FrontendClientMethods.SignalReceived, (envelope: SignalEnvelope) =>
       this.signals.next(envelope),
     );
+    this.connection.on(FrontendClientMethods.SendToNetwork, (message: PeerMessage) => this.toNetwork.next(message));
 
     this.connection.onreconnecting(() => this.connectionState.set(this.connection.state));
     this.connection.onreconnected(() => {
@@ -103,6 +116,33 @@ export class BackendHubClient {
 
   reportMetrics(report: MetricsReport): Promise<void> {
     return this.connection.invoke(FrontendHubMethods.ReportMetrics, report);
+  }
+
+  // PeerMessage, адресований цьому вузлу, отриманий ControlChannel з мережі
+  receiveFromNetwork(message: PeerMessage): Promise<void> {
+    return this.connection.invoke(FrontendHubMethods.ReceiveFromNetwork, message);
+  }
+
+  linkStateChanged(report: LinkStateReport): Promise<void> {
+    return this.connection.invoke(FrontendHubMethods.LinkStateChanged, report);
+  }
+
+  // iceServers з конфігу бекенда (без жорстких адрес у PeerManager і ControlChannel); кешуються
+  getIceServers(): Promise<RTCIceServer[]> {
+    this.iceServers ??= this.connection
+      .invoke<IceServerConfig[]>(FrontendHubMethods.GetIceServers)
+      .then((servers) =>
+        servers.map((s) => ({
+          urls: s.urls,
+          ...(s.username ? { username: s.username } : {}),
+          ...(s.credential ? { credential: s.credential } : {}),
+        })),
+      )
+      .catch((err: unknown) => {
+        this.iceServers = null;
+        throw new Error('GetIceServers failed', { cause: err });
+      });
+    return this.iceServers;
   }
 
   private async loadNode(): Promise<void> {

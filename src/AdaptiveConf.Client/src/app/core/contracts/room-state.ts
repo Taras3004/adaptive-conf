@@ -4,14 +4,12 @@ import { HostEligibility, ParticipantStatus, RoomStatus, TopologyMode } from './
 export interface NodeIdentity {
   participantId: string;
   displayName: string;
-  endpoint: string;
 }
 
 export interface Participant {
   id: string;
   displayName: string;
   eligibility: HostEligibility;
-  endpoint: string;
   status: ParticipantStatus;
   lostSince: string | null;
 }
@@ -23,5 +21,5 @@ export interface RoomState {
   status: RoomStatus;
   relayId: string | null; // null лише в стані NoRelay
   successors: string[];
-  participants: Participant[];
+  participants: Participant[]; // порядок входу; лише додається (пізніший створює offer control-зв'язку)
 }

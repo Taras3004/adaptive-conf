@@ -109,7 +109,6 @@ public sealed class RoomStateStore
                 Id = self.ParticipantId,
                 DisplayName = request.DisplayName,
                 Eligibility = eligibility.Eligibility,
-                Endpoint = self.Endpoint,
             };
 
             var after = new RoomState
@@ -138,8 +137,8 @@ public sealed class RoomStateStore
         return transition;
     }
 
-    // Вхід учасника; виконується лише на relay. KnownState з вищою епохою приймається першим
-    // (вузол, що входить, уже виконав failover, а цей relay ще не помітив втрати).
+    // Вхід учасника; виконується лише на relay (інші вузли пересилають JoinRequest relay).
+    // У NoRelay нових допусків немає.
     public async Task<JoinResult> JoinAsync(JoinRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -160,17 +159,7 @@ public sealed class RoomStateStore
                 return JoinResult.Fail(JoinFailure.RoomNotFound);
             }
 
-            var current = before;
-
-            if (request.KnownState is { } known &&
-                known.RoomCode == current.RoomCode &&
-                Supersedes(known, current) &&
-                IsConsistent(known))
-            {
-                current = Adopt(current, known);
-            }
-
-            (result, var after, var eventType, var participantId) = Admit(current, request.Participant);
+            (result, var after, var eventType, var participantId) = Admit(before, request.Participant);
 
             if (!ReferenceEquals(after, before))
             {
@@ -227,8 +216,8 @@ public sealed class RoomStateStore
     }
 
     // Цей вузол вийшов із кімнати: локальна копія закривається (фронтенд отримує Closed і команди роз'єднання).
-    // Іншим вузлам нічого не розсилається: relay дізнається через LeaveRoom, а якщо виходить сам relay —
-    // спершу викликається LeaveAsync(self), що передає роль наступнику.
+    // Іншим вузлам стан не розсилається: вони дізнаються з ParticipantLeft (relay видаляє учасника; якщо виходить
+    // сам relay, кожен вузол виконує LeaveAsync(relay) над своєю реплікою, як при втраті).
     public async Task<RoomTransition?> CloseLocalAsync(CancellationToken cancellationToken = default)
     {
         RoomTransition? transition;
@@ -506,13 +495,18 @@ public sealed class RoomStateStore
 
             var elected = result.RelayId is { } id ? Find(before.Participants, id) : null;
 
+            // Без свіжих метрик поточного relay (напр. медіа-з'єднань ще немає) порівнювати нема з чим:
+            // плановий перехід не робиться, лише оновлюються наступники
+            bool relayMeasured = snapshot.Any(m => m.ParticipantId == before.RelayId);
+
             if (before.Mode == TopologyMode.Relay &&
+                relayMeasured &&
                 result.Outcome == ElectionOutcome.Elected &&
                 elected is { Status: ParticipantStatus.Active } &&
                 elected.Eligibility != HostEligibility.NotEligible &&
                 elected.Id != before.RelayId)
             {
-                // Плановий перехід: новий relay, нова епоха; вузли перепідключаються до його хабу
+                // Плановий перехід: новий relay, нова епоха
                 var after = before with
                 {
                     Epoch = before.Epoch + 1,
@@ -568,13 +562,20 @@ public sealed class RoomStateStore
 
     // ---------- Внутрішнє ----------
 
-    // Вхід учасника в стан current (на relay). Якщо вузол не relay — NotRelay з актуальним станом.
+    // Вхід учасника в стан current (на relay). Новий учасник додається в кінець: порядок Participants лише
+    // додається, бо за ним вузли визначають, хто створює offer control-зв'язку.
     private (JoinResult Result, RoomState After, RoomEventType Event, Guid? ParticipantId) Admit(
         RoomState current, Participant participant)
     {
-        if (current.Status != RoomStatus.Active || current.RelayId != self.ParticipantId)
+        if (current.Status == RoomStatus.NoRelay)
         {
-            return (JoinResult.Fail(JoinFailure.NotRelay, current), current, RoomEventType.StateReceived, null);
+            return (JoinResult.Fail(JoinFailure.NoRelay), current, RoomEventType.StateReceived, null);
+        }
+
+        if (current.RelayId != self.ParticipantId)
+        {
+            // Сюди не має доходити: RoomHubConnection пересилає запит relay
+            return (JoinResult.Fail(JoinFailure.RoomNotFound), current, RoomEventType.StateReceived, null);
         }
 
         var incoming = participant with { Status = ParticipantStatus.Active, LostSince = null };
@@ -584,7 +585,7 @@ public sealed class RoomStateStore
 
         if (index >= 0)
         {
-            // Повторний вхід (реконект, перехід до нового relay): місце в черзі зберігається
+            // Повторний вхід (новий ручний обмін після втрати мережі): місце в списку зберігається
             participants = [.. current.Participants];
             eventType = participants[index].Status == ParticipantStatus.Lost ? RoomEventType.Returned : RoomEventType.Joined;
             participants[index] = incoming;

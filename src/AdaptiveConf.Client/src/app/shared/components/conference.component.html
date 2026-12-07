@@ -32,16 +32,44 @@
 
   <fieldset>
     <legend>Join room</legend>
-    Invite: <input #joinInvite size="40" placeholder="http://localhost:5150/?room=ABC123" />
+    Paste offer (invite):<br />
+    <textarea #offerIn id="offerIn" rows="4" cols="100"></textarea><br />
     Name: <input #joinName [value]="hub.node()?.displayName ?? ''" />
     <label><input #joinSynthetic type="checkbox" /> synthetic video</label>
-    <button [disabled]="busy()" (click)="join(joinInvite.value, joinName.value, joinSynthetic.checked)">Join</button>
+    <button [disabled]="busy()" (click)="answer(offerIn.value, joinName.value, joinSynthetic.checked)">Create answer</button>
+    @if (answerText(); as a) {
+      <p>
+        Send this answer back:<br />
+        <textarea id="answerOut" readonly rows="4" cols="100">{{ a }}</textarea>
+      </p>
+    }
+    @if (guestStatus(); as status) {
+      <p>{{ status }}</p>
+    }
   </fieldset>
 } @else {
   <p>
-    Invite: <input readonly size="40" [value]="roomState.invite() ?? '(no relay)'" />
+    Room: {{ roomState.room()?.roomCode }}
     <button [disabled]="busy()" (click)="leave()">Leave</button>
   </p>
+  <fieldset>
+    <legend>Invite</legend>
+    <button [disabled]="busy()" (click)="invite()">Create offer</button>
+    @if (inviteText(); as offer) {
+      <p>
+        Send this offer to the guest:<br />
+        <textarea id="offerOut" readonly rows="4" cols="100">{{ offer }}</textarea>
+      </p>
+      <p>
+        Paste the guest's answer:<br />
+        <textarea #answerIn id="answerIn" rows="4" cols="100"></textarea><br />
+        <button [disabled]="busy()" (click)="acceptAnswer(answerIn.value)">Accept answer</button>
+      </p>
+    }
+    @if (accepted(); as a) {
+      <p>{{ a }}</p>
+    }
+  </fieldset>
 }
 
 <div>
@@ -63,7 +91,7 @@
   <table border="1" cellpadding="3">
     <tr>
       <th>Name</th><th>Id</th><th>Status</th><th>Relay</th><th>Successor #</th>
-      <th>Eligibility</th><th>Connection</th><th>Initiator</th>
+      <th>Eligibility</th><th>Control link</th><th>Media</th><th>Initiator</th>
     </tr>
     @for (p of participants(); track p.id) {
       <tr>
@@ -73,6 +101,7 @@
         <td>{{ p.isRelay ? 'RELAY' : '' }}</td>
         <td>{{ p.successorIndex >= 0 ? p.successorIndex + 1 : '' }}</td>
         <td>{{ p.eligibility }}</td>
+        <td>{{ p.isSelf ? '' : p.control || 'none' }}</td>
         <td>{{ p.connection?.connectionState ?? '' }}</td>
         <td>{{ p.connection ? p.connection.isInitiator : '' }}</td>
       </tr>

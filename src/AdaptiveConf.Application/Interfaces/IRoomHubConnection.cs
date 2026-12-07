@@ -3,42 +3,36 @@ using AdaptiveConf.Application.Entities;
 
 namespace AdaptiveConf.Application.Interfaces;
 
-// Порт компонента RoomHubConnection: зв'язок з іншими вузлами кімнати (топологія «зірка» навколо relay).
-// На relay реалізація розсилає повідомлення підключеним вузлам; на учаснику — шле їх relay.
-// Реалізація (SignalR) — поза Application.
-public interface IRoomHubConnection : IAsyncDisposable
+// Порт компонента RoomHubConnection: зв'язок з іншими вузлами кімнати. Назва історична: міжвузлового хаба немає.
+// Реалізація серіалізує повідомлення в PeerMessage і віддає їх своєму Frontend (ControlChannel → DataChannel-и).
+public interface IRoomHubConnection
 {
-    // Вихідне з'єднання з бекендом вузла endpoint (relay або кандидат під час відновлення)
-    Task ConnectAsync(Uri endpoint, CancellationToken cancellationToken = default);
+    // Новачок: JoinRequest вузлу, що прийняв рядок обміну (він перешле relay), і очікування JoinResult.
+    // Без відповіді за тайм-аут — JoinResult.Fail(NoResponse).
+    Task<JoinResult> JoinAsync(JoinRequest request, Guid viaParticipantId, CancellationToken cancellationToken = default);
 
-    // Вхід у кімнату через вузол, до якого виконано ConnectAsync
-    Task<JoinResult> JoinAsync(JoinRequest request, CancellationToken cancellationToken = default);
-
-    // Вихід цього вузла: повідомити relay (якщо з'єднання є) і більше не перепідключатися до цієї кімнати
-    // до наступного ConnectAsync
+    // Вихід цього вузла: ParticipantLeft усім
     Task LeaveAsync(CancellationToken cancellationToken = default);
 
-    // Relay: доставити адресату; учасник: передати relay
+    // MediaSignal адресату signal.ToParticipantId
     Task SendSignalAsync(SignalEnvelope signal, CancellationToken cancellationToken = default);
 
-    // Relay: розіслати всім; учасник: передати relay
+    // Усім прямим зв'язкам
     Task SendHeartbeatAsync(Heartbeat heartbeat, CancellationToken cancellationToken = default);
 
-    // Учасник: передати relay (електор працює на relay)
+    // Усім прямим зв'язкам (метрики реплікуються на всі вузли)
     Task SendMetricsAsync(NodeMetrics metrics, CancellationToken cancellationToken = default);
 
-    // RoomStateStore → RoomHubConnection: «Publishes room state».
-    // Relay: розіслати стан; учасник: переконатися, що підключений і увійшов до поточного relay.
+    // RoomStateStore → RoomHubConnection: «Publishes room state». Розсилається лише стан, relay якого — цей вузол.
     Task PublishRoomStateAsync(RoomState state, CancellationToken cancellationToken = default);
 
     event Func<SignalEnvelope, Task> SignalReceived;
 
+    // Стан від relay цього стану
     event Func<RoomState, Task> RoomStateChanged;
 
     event Func<Heartbeat, Task> HeartbeatReceived;
 
     // Метрики інших вузлів → MetricsService
     event Func<NodeMetrics, Task> MetricsReceived;
-
-    event Func<Exception?, Task> Disconnected;
 }

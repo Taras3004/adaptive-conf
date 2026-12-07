@@ -7,8 +7,9 @@ using Microsoft.AspNetCore.SignalR;
 
 namespace AdaptiveConf.API.Connections;
 
-// Реалізація порту IFrontendHubConnection: усе, що Application надсилає своєму Angular
-public sealed class FrontendHubConnection : IFrontendHubConnection
+// Реалізація порту IFrontendHubConnection: усе, що Application надсилає своєму Angular.
+// Також передає своєму ControlChannel PeerMessage від RoomHubConnection («надіслати в мережу»).
+public sealed class FrontendHubConnection : IFrontendHubConnection, IPeerMessageSender
 {
     private readonly IHubContext<FrontendHub, IFrontendHubClient> hub;
 
@@ -31,4 +32,7 @@ public sealed class FrontendHubConnection : IFrontendHubConnection
 
     public Task PublishRoomStateAsync(RoomState state, CancellationToken cancellationToken = default) =>
         hub.Clients.All.RoomStateChanged(state);
+
+    public Task SendToNetworkAsync(PeerMessage message, CancellationToken cancellationToken = default) =>
+        hub.Clients.All.SendToNetwork(message);
 }

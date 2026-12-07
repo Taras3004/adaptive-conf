@@ -7,8 +7,10 @@ using AdaptiveConf.Application.Interfaces;
 namespace AdaptiveConf.Application.Services;
 
 // Агрегує метрики: свого фронтенду (MetricsReport), ОС (CPU — первинна), eligibility і інших вузлів.
-// Свої агреговані метрики публікує віддаленим учасникам через RoomHubConnection.
-// Singleton. Знімок — вхід для RelayElector.
+// Свої агреговані метрики щосекунди публікує всім вузлам через RoomHubConnection (метрики реплікуються,
+// тож новий relay одразу може перебудувати Successors). Singleton. Знімок — вхід для RelayElector.
+// Метрики старші за StaleAfter до знімка не потрапляють. Вік рахується від часу отримання цим вузлом,
+// а не від MeasuredAt: годинники різних машин розходяться.
 public sealed class MetricsService
 {
     private readonly ISystemMetricsReceiver systemMetrics;
@@ -16,15 +18,20 @@ public sealed class MetricsService
     private readonly IRoomHubConnection roomHub;
     private readonly NodeIdentity self;
 
-    private readonly ConcurrentDictionary<Guid, NodeMetrics> latest = new();
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(5);
+
+    private readonly TimeProvider time;
+    private readonly ConcurrentDictionary<Guid, (NodeMetrics Metrics, DateTimeOffset ReceivedAt)> latest = new();
     private readonly Lazy<Task<EligibilityReport>> eligibilityReport;
 
     public MetricsService(
         ISystemMetricsReceiver systemMetrics,
         IEligibilityChecker eligibility,
         IRoomHubConnection roomHub,
-        NodeIdentity self)
+        NodeIdentity self,
+        TimeProvider time)
     {
+        this.time = time;
         this.systemMetrics = systemMetrics;
         this.eligibility = eligibility;
         this.roomHub = roomHub;
@@ -46,7 +53,7 @@ public sealed class MetricsService
         var eligible = await GetEligibilityAsync(cancellationToken);
         var links = report.Links ?? [];
 
-        latest[self.ParticipantId] = new NodeMetrics
+        latest[self.ParticipantId] = (new NodeMetrics
         {
             ParticipantId = self.ParticipantId,
             MeasuredAt = report.MeasuredAt,
@@ -59,7 +66,7 @@ public sealed class MetricsService
             UplinkLossFraction = Average(links.Select(l => l.FractionLost)),
             Nat = eligible.Nat,
             Eligibility = eligible.Eligibility,
-        };
+        }, time.GetUtcNow());
     }
 
     // Від інших вузлів (RoomHubConnection)
@@ -69,11 +76,11 @@ public sealed class MetricsService
 
         if (metrics.ParticipantId != self.ParticipantId)
         {
-            latest[metrics.ParticipantId] = metrics;
+            latest[metrics.ParticipantId] = (metrics, time.GetUtcNow());
         }
     }
 
-    // Свої агреговані метрики → віддаленим учасникам (на relay порт нічого не надсилає)
+    // Свої агреговані метрики → усім вузлам кімнати
     public async Task PublishLocalAsync(CancellationToken cancellationToken = default)
     {
         if (GetLocal() is { } local)
@@ -82,10 +89,14 @@ public sealed class MetricsService
         }
     }
 
-    public NodeMetrics? GetLocal() => latest.TryGetValue(self.ParticipantId, out var local) ? local : null;
+    public NodeMetrics? GetLocal() =>
+        latest.TryGetValue(self.ParticipantId, out var local) && Fresh(local.ReceivedAt) ? local.Metrics : null;
 
-    // Останні метрики всіх відомих вузлів, включно зі своїм
-    public IReadOnlyList<NodeMetrics> GetSnapshot() => latest.Values.ToList();
+    // Свіжі метрики всіх відомих вузлів, включно зі своїм
+    public IReadOnlyList<NodeMetrics> GetSnapshot() =>
+        latest.Values.Where(x => Fresh(x.ReceivedAt)).Select(x => x.Metrics).ToList();
+
+    private bool Fresh(DateTimeOffset receivedAt) => time.GetUtcNow() - receivedAt <= StaleAfter;
 
     // CPU — найважливіша причина (жорсткий фільтр електора); інакше найчастіша серед з'єднань
     private static QualityLimitationReason Limitation(IReadOnlyList<LinkStats> links)

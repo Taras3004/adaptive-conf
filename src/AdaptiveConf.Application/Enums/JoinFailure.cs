@@ -3,8 +3,8 @@ namespace AdaptiveConf.Application.Enums;
 public enum JoinFailure
 {
     RoomNotFound,
-    InvalidToken,
     RejectedByHost,
     RoomFull,
-    NotRelay, // вузол не є relay кімнати; JoinResult.Room вказує на актуальний relay
+    NoRelay,    // кімната в NoRelay: нових допусків немає (ADR-0002)
+    NoResponse, // JoinResult не прийшов за тайм-аут
 }

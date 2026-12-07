@@ -6,6 +6,9 @@ export const FrontendHubMethods = {
   LeaveRoom: 'LeaveRoom',
   ReportMetrics: 'ReportMetrics',
   SendSignal: 'SendSignal',
+  ReceiveFromNetwork: 'ReceiveFromNetwork',
+  LinkStateChanged: 'LinkStateChanged',
+  GetIceServers: 'GetIceServers',
 } as const;
 
 // Методи, які бекенд викликає на фронтенді (AdaptiveConf.Application.Interfaces.IFrontendHubClient)
@@ -15,4 +18,5 @@ export const FrontendClientMethods = {
   DisconnectFromPeer: 'DisconnectFromPeer',
   SetRole: 'SetRole',
   RoomStateChanged: 'RoomStateChanged',
+  SendToNetwork: 'SendToNetwork',
 } as const;

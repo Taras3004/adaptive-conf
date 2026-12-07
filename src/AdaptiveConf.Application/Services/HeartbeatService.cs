@@ -7,8 +7,9 @@ using AdaptiveConf.Application.Options;
 
 namespace AdaptiveConf.Application.Services;
 
-// Шле пінги, виявляє мовчання > Timeout (→ FailoverHandler) і повернення (→ ReconnectionService).
-// Топологія «зірка»: relay слухає всіх Active учасників, учасник — лише relay.
+// Шле пінги всім прямим зв'язкам, виявляє мовчання > Timeout (→ FailoverHandler) і повернення (→ ReconnectionService).
+// Пінги отримують усі, але стежать за «зіркою»: relay — за всіма Active учасниками, учасник — лише за relay.
+// Вузол, від якого ще не було пінгу (новий учасник), має пільговий період JoinGrace.
 // Таймерний цикл, що викликає TickAsync кожні Interval, живе поза Application.
 public sealed class HeartbeatService
 {
@@ -20,8 +21,8 @@ public sealed class HeartbeatService
     private readonly HeartbeatOptions options;
     private readonly TimeProvider time;
 
+    // Для вузлів, від яких ще не було пінгу, тут дедлайн пільгового періоду мінус Timeout
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> lastSeen = new();
-    private long observedEpoch;
 
     public HeartbeatService(
         IRoomHubConnection roomHub,
@@ -53,11 +54,7 @@ public sealed class HeartbeatService
 
         var now = time.GetUtcNow();
 
-        // Нова епоха = нова топологія: кожен отримує повний Timeout на перепідключення
-        if (Interlocked.Exchange(ref observedEpoch, s.Epoch) != s.Epoch)
-        {
-            lastSeen.Clear();
-        }
+        // Після зміни relay новий relay уже знає свіжість усіх: пінги ходять повною сіткою control-зв'язків
 
         await roomHub.SendHeartbeatAsync(new Heartbeat
         {
@@ -68,7 +65,7 @@ public sealed class HeartbeatService
 
         foreach (var id in Watched(s))
         {
-            var seen = lastSeen.GetOrAdd(id, now);
+            var seen = lastSeen.GetOrAdd(id, now + options.JoinGrace - options.Timeout);
 
             if (now - seen > options.Timeout)
             {

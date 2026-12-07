@@ -7,9 +7,8 @@ import { LocalMediaService } from './local-media.service';
 import { ForwardingTargets, RelayForwarder } from './relay-forwarder';
 import { RoomStateService } from './room-state.service';
 
-const IceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 const EmptyGuid = '00000000-0000-0000-0000-000000000000';
-// Offer може загубитися: при failover новий relay шле offer раніше, ніж бекенд учасника перепідключився до нього.
+// Offer може загубитися (напр. новий учасник ще будує control-зв'язки і маршруту до нього поки немає).
 // Поки немає answer, ініціатор повторює offer (уже з зібраними ICE-кандидатами в SDP).
 const OfferRetryMs = 500;
 const MaxOfferRetries = 20;
@@ -45,7 +44,7 @@ export interface RemoteStream {
   stream: MediaStream;
 }
 
-// Володіє всіма RTCPeerConnection. Offer створює лише ініціатор (його призначає бекенд), тож зустрічних offer немає.
+// Володіє медіа-RTCPeerConnection (control-зв'язки — у ControlChannel). Offer створює лише ініціатор (його призначає бекенд), тож зустрічних offer немає.
 // Усі операції йдуть через одну чергу: команди, сигнали й повторні узгодження не перемішуються.
 @Injectable({ providedIn: 'root' })
 export class PeerManager implements ForwardingTargets {
@@ -124,7 +123,7 @@ export class PeerManager implements ForwardingTargets {
     }
 
     const stream = await this.localMedia.getStream();
-    const pc = new RTCPeerConnection({ iceServers: IceServers });
+    const pc = new RTCPeerConnection({ iceServers: await this.hub.getIceServers() });
     const entry: PeerEntry = {
       peerId: command.peerId,
       pc,

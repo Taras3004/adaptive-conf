@@ -7,7 +7,7 @@ public sealed record JoinResult
 {
     public required bool Success { get; init; }
     public required JoinFailure? Failure { get; init; }
-    public required RoomState? Room { get; init; } // при NotRelay — актуальний стан, щоб піти до справжнього relay
+    public required RoomState? Room { get; init; }
 
     public static JoinResult Ok(RoomState room) => new() { Success = true, Failure = null, Room = room };
 

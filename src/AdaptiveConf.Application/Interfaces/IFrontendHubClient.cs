@@ -17,4 +17,7 @@ public interface IFrontendHubClient
     Task SetRole(SetRoleCommand command);
 
     Task RoomStateChanged(RoomState state);
+
+    // PeerMessage, який ControlChannel має надіслати в мережу
+    Task SendToNetwork(PeerMessage message);
 }

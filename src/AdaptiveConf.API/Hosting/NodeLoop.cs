@@ -1,3 +1,4 @@
+using AdaptiveConf.API.Connections;
 using AdaptiveConf.Application.Enums;
 using AdaptiveConf.Application.Interfaces;
 using AdaptiveConf.Application.Options;
@@ -6,13 +7,14 @@ using AdaptiveConf.Application.Services;
 namespace AdaptiveConf.API.Hosting;
 
 // Таймери вузла і підписка на вхідні події RoomHubConnection.
-// Два незалежні цикли: heartbeat (критичний для бюджету ≤3 с) не чекає на повільні перевірки досяжності.
+// Два незалежні цикли: heartbeat (критичний для бюджету ≤3 с) не чекає на обслуговування.
 public sealed class NodeLoop : BackgroundService
 {
     private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromSeconds(1);
     private const int ElectionEveryTicks = 5;
 
     private readonly IRoomHubConnection roomHub;
+    private readonly RoomHubConnection network;
     private readonly IFrontendHubConnection frontend;
     private readonly RoomStateStore store;
     private readonly HeartbeatService heartbeat;
@@ -23,6 +25,7 @@ public sealed class NodeLoop : BackgroundService
 
     public NodeLoop(
         IRoomHubConnection roomHub,
+        RoomHubConnection network,
         IFrontendHubConnection frontend,
         RoomStateStore store,
         HeartbeatService heartbeat,
@@ -32,6 +35,7 @@ public sealed class NodeLoop : BackgroundService
         ILogger<NodeLoop> logger)
     {
         this.roomHub = roomHub;
+        this.network = network;
         this.frontend = frontend;
         this.store = store;
         this.heartbeat = heartbeat;
@@ -53,17 +57,25 @@ public sealed class NodeLoop : BackgroundService
             metrics.ReportRemote(m);
             return Task.CompletedTask;
         };
-        roomHub.Disconnected += ex =>
-        {
-            logger.LogInformation(ex, "Connection to relay closed");
-            return Task.CompletedTask;
-        };
 
         return base.StartAsync(cancellationToken);
     }
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(HeartbeatLoopAsync(stoppingToken), MaintenanceLoopAsync(stoppingToken));
+        Task.WhenAll(HeartbeatLoopAsync(stoppingToken), MaintenanceLoopAsync(stoppingToken), IncomingLoopAsync(stoppingToken));
+
+    // Вхідні PeerMessage з мережі (через свій ControlChannel), по одному в порядку надходження
+    private async Task IncomingLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await network.ProcessIncomingAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // зупинка вузла
+        }
+    }
 
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
@@ -84,7 +96,6 @@ public sealed class NodeLoop : BackgroundService
         {
             tick++;
             await RunAsync("expire", () => reconnection.ExpireAsync(ct));
-            await RunAsync("probe", () => reconnection.ProbeAsync(ct));
             await RunAsync("metrics", () => metrics.PublishLocalAsync(ct));
 
             if (tick % ElectionEveryTicks == 0)

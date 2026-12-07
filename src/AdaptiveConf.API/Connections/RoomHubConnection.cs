@@ -1,49 +1,52 @@
-using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Threading.Channels;
 using System.Text.Json.Serialization;
-using AdaptiveConf.API.Hubs;
 using AdaptiveConf.Application.Contracts;
 using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Enums;
 using AdaptiveConf.Application.Interfaces;
-using Microsoft.AspNetCore.SignalR;
-using Microsoft.AspNetCore.SignalR.Client;
+using AdaptiveConf.Application.Services;
 
 namespace AdaptiveConf.API.Connections;
 
-// Реалізація порту IRoomHubConnection. Топологія «зірка» навколо relay:
-//  - цей вузол relay: інші вузли підключені до його RoomHub; розсилка і маршрутизація через IHubContext;
-//  - цей вузол учасник: одне вихідне SignalR-з'єднання до RoomHub поточного relay.
-// Коли relay змінюється (failover, вибори), PublishRoomStateAsync у фоні перепідключає вузол до нового relay
-// і повторно входить у кімнату з KnownState.
+// Реалізація порту IRoomHubConnection (адаптер). Назва історична: міжвузлового хаба немає.
+// Вихідні логічні повідомлення серіалізує в PeerMessage і віддає своєму Angular (ControlChannel шле їх DataChannel-ами).
+// Вхідні PeerMessage (FrontendHub.ReceiveFromNetwork) розбирає і передає далі:
+//  - стан, пінги, метрики, медіа-сигнали — подіями порту;
+//  - JoinRequest: на relay — у RoomStateStore і відповідь JoinResult; на іншому вузлі — пересилає relay;
+//  - ParticipantLeft: relay видаляє учасника; якщо вийшов сам relay — кожен вузол виконує перехід над своєю реплікою.
 public sealed class RoomHubConnection : IRoomHubConnection
 {
-    public const string HubPath = "hubs/room";
+    public TimeSpan JoinTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
+    // Як у SignalR-протоколі: camelCase і enum рядками
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() },
+    };
 
-    private readonly IHubContext<RoomHub, IRoomHubClient> hub;
+    private readonly IPeerMessageSender network;
+    private readonly IServiceProvider services;
     private readonly NodeIdentity self;
     private readonly ILogger<RoomHubConnection> logger;
 
-    // На relay: які вузли до нього підключені
-    private readonly ConcurrentDictionary<Guid, string> connectionByParticipant = new();
-    private readonly ConcurrentDictionary<string, Guid> participantByConnection = new();
+    private TaskCompletionSource<JoinResult>? pendingJoin;
 
-    // На учаснику: вихідне з'єднання (зміни лише під connectGate)
-    private readonly SemaphoreSlim connectGate = new(1, 1);
-    private HubConnection? client;
-    private Uri? clientEndpoint;
-    private Guid? joinedRelayId;
+    // Останній стан, переданий на публікацію: якщо relay був цей вузол, а новий стан має іншого relay,
+    // це плановий перехід, і оголошує його саме цей вузол (ADR-0002, п. 7)
+    private RoomState? lastPublished;
 
-    private RoomState? current;
-    private string? leftRoomCode; // вузол вийшов із цієї кімнати: не перепідключатися до її relay
-    private int syncRunning;
-    private int syncRequested;
+    // Вхідні PeerMessage обробляються по одному в порядку надходження (ProcessIncomingAsync у NodeLoop),
+    // а не всередині виклику хаба: інакше довгий виклик (JoinRoom чекає JoinResult) блокував би доставку.
+    private readonly Channel<PeerMessage> incoming = Channel.CreateUnbounded<PeerMessage>(
+        new UnboundedChannelOptions { SingleReader = true });
 
-    public RoomHubConnection(IHubContext<RoomHub, IRoomHubClient> hub, NodeIdentity self, ILogger<RoomHubConnection> logger)
+    // RoomStateStore залежить від цього порту, тож береться ліниво (інакше цикл у DI)
+    public RoomHubConnection(IPeerMessageSender network, IServiceProvider services, NodeIdentity self,
+        ILogger<RoomHubConnection> logger)
     {
-        this.hub = hub;
+        this.network = network;
+        this.services = services;
         this.self = self;
         this.logger = logger;
     }
@@ -52,341 +55,196 @@ public sealed class RoomHubConnection : IRoomHubConnection
     public event Func<RoomState, Task>? RoomStateChanged;
     public event Func<Heartbeat, Task>? HeartbeatReceived;
     public event Func<NodeMetrics, Task>? MetricsReceived;
-    public event Func<Exception?, Task>? Disconnected;
 
-    private bool IsRelay => Volatile.Read(ref current) is { Status: RoomStatus.Active } s && s.RelayId == self.ParticipantId;
+    private RoomStateStore Store => services.GetRequiredService<RoomStateStore>();
 
     // ---------- IRoomHubConnection ----------
 
-    public async Task ConnectAsync(Uri endpoint, CancellationToken cancellationToken = default)
+    public async Task<JoinResult> JoinAsync(JoinRequest request, Guid viaParticipantId, CancellationToken cancellationToken = default)
     {
-        await connectGate.WaitAsync(cancellationToken);
+        ArgumentNullException.ThrowIfNull(request);
+
+        var waiter = new TaskCompletionSource<JoinResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.Exchange(ref pendingJoin, waiter)?.TrySetCanceled(cancellationToken);
+
         try
         {
-            Volatile.Write(ref leftRoomCode, null); // явний вхід (у т.ч. повторний у ту саму кімнату)
-            await ConnectCoreAsync(endpoint, cancellationToken);
+            await SendAsync(PeerMessageType.JoinRequest, request, viaParticipantId, null, cancellationToken);
+            return await waiter.Task.WaitAsync(JoinTimeout, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            return JoinResult.Fail(JoinFailure.NoResponse);
         }
         finally
         {
-            connectGate.Release();
+            Interlocked.CompareExchange(ref pendingJoin, null, waiter);
         }
     }
 
-    public async Task<JoinResult> JoinAsync(JoinRequest request, CancellationToken cancellationToken = default)
-    {
-        var connection = Volatile.Read(ref client) ?? throw new InvalidOperationException("Not connected to any node.");
-        var result = await connection.InvokeAsync<JoinResult>(RoomHubMethods.JoinRoom, request, cancellationToken);
-
-        if (result.Success)
-        {
-            joinedRelayId = result.Room?.RelayId;
-        }
-
-        return result;
-    }
-
-    public async Task LeaveAsync(CancellationToken cancellationToken = default)
-    {
-        // Ставиться до очікування на connectGate: фонова синхронізація, що чекає на нього, уже не перепідключиться
-        Volatile.Write(ref leftRoomCode, Volatile.Read(ref current)?.RoomCode);
-
-        await connectGate.WaitAsync(cancellationToken);
-        try
-        {
-            if (client is { State: HubConnectionState.Connected } connection)
-            {
-                await connection.InvokeAsync(RoomHubMethods.LeaveRoom, cancellationToken);
-            }
-
-            await DisposeClientAsync();
-        }
-        finally
-        {
-            connectGate.Release();
-        }
-    }
+    public Task LeaveAsync(CancellationToken cancellationToken = default) =>
+        SendAsync(PeerMessageType.ParticipantLeft, self.ParticipantId, null, Store.State?.Epoch, cancellationToken);
 
     public Task SendSignalAsync(SignalEnvelope signal, CancellationToken cancellationToken = default) =>
-        IsRelay ? RouteAsync(signal) : SendToRelayAsync(RoomHubMethods.SendSignal, signal, cancellationToken);
+        SendAsync(PeerMessageType.MediaSignal, signal, signal.ToParticipantId, signal.Epoch, cancellationToken);
 
     public Task SendHeartbeatAsync(Heartbeat heartbeat, CancellationToken cancellationToken = default) =>
-        IsRelay
-            ? hub.Clients.All.HeartbeatReceived(heartbeat)
-            : SendToRelayAsync(RoomHubMethods.SendHeartbeat, heartbeat, cancellationToken);
+        SendAsync(PeerMessageType.Heartbeat, heartbeat, null, heartbeat.Epoch, cancellationToken);
 
     public Task SendMetricsAsync(NodeMetrics metrics, CancellationToken cancellationToken = default) =>
-        IsRelay ? Task.CompletedTask : SendToRelayAsync(RoomHubMethods.ReportMetrics, metrics, cancellationToken);
+        SendAsync(PeerMessageType.Metrics, metrics, null, Store.State?.Epoch, cancellationToken);
 
-    public async Task PublishRoomStateAsync(RoomState state, CancellationToken cancellationToken = default)
+    // Розсилає relay цього стану (у межах епохи пише тільки він) або попередній relay, що оголошує плановий
+    // перехід. Після втрати relay кожен вузол рахує перехід сам, а новий стан далі розсилає новий relay.
+    public Task PublishRoomStateAsync(RoomState state, CancellationToken cancellationToken = default)
     {
-        var previous = Interlocked.Exchange(ref current, state);
+        var previous = Interlocked.Exchange(ref lastPublished, state);
+        bool isRelay = state.RelayId == self.ParticipantId;
+        bool handsOver = previous is not null && previous.RoomCode == state.RoomCode && previous.RelayId == self.ParticipantId;
 
-        // Розсилає поточний relay, а при передачі ролі — і попередній: його клієнти ще підключені до нього
-        // і мають дізнатися про новий relay, інакше вони вирішать, що relay втрачено.
-        bool isRelay = state.Status == RoomStatus.Active && state.RelayId == self.ParticipantId;
-        bool wasRelay = previous is { Status: RoomStatus.Active } && previous.RelayId == self.ParticipantId;
-
-        if (isRelay || wasRelay)
-        {
-            await hub.Clients.All.RoomStateChanged(state);
-        }
-
-        if (NeedsSync(state))
-        {
-            ScheduleSync();
-        }
+        return state.Status != RoomStatus.Closed && (isRelay || handsOver)
+            ? SendAsync(PeerMessageType.RoomState, state, null, state.Epoch, cancellationToken)
+            : Task.CompletedTask;
     }
 
-    public async ValueTask DisposeAsync()
+    // ---------- Вхідні (FrontendHub.ReceiveFromNetwork) ----------
+
+    public void Enqueue(PeerMessage message) => incoming.Writer.TryWrite(message);
+
+    public async Task ProcessIncomingAsync(CancellationToken cancellationToken)
     {
-        await connectGate.WaitAsync();
-        try
+        await foreach (var message in incoming.Reader.ReadAllAsync(cancellationToken))
         {
-            await DisposeClientAsync();
-        }
-        finally
-        {
-            connectGate.Release();
-        }
-    }
-
-    // ---------- Серверна сторона (викликає RoomHub, коли цей вузол relay) ----------
-
-    public void Register(Guid participantId, string connectionId)
-    {
-        if (connectionByParticipant.TryGetValue(participantId, out var old))
-        {
-            participantByConnection.TryRemove(old, out _);
-        }
-
-        connectionByParticipant[participantId] = connectionId;
-        participantByConnection[connectionId] = participantId;
-    }
-
-    public void Unregister(string connectionId)
-    {
-        if (participantByConnection.TryRemove(connectionId, out var participantId))
-        {
-            connectionByParticipant.TryRemove(new KeyValuePair<Guid, string>(participantId, connectionId));
-        }
-    }
-
-    public Guid? FindParticipant(string connectionId) =>
-        participantByConnection.TryGetValue(connectionId, out var id) ? id : null;
-
-    public Task RouteAsync(SignalEnvelope signal)
-    {
-        if (signal.ToParticipantId == self.ParticipantId)
-        {
-            return RaiseAsync(SignalReceived, signal);
-        }
-
-        if (connectionByParticipant.TryGetValue(signal.ToParticipantId, out var connectionId))
-        {
-            return hub.Clients.Client(connectionId).SignalReceived(signal);
-        }
-
-        logger.LogDebug("Signal to unknown participant {ParticipantId} dropped", signal.ToParticipantId);
-        return Task.CompletedTask;
-    }
-
-    public Task OnHeartbeatAsync(Heartbeat heartbeat) => RaiseAsync(HeartbeatReceived, heartbeat);
-
-    public Task OnMetricsAsync(NodeMetrics metrics) => RaiseAsync(MetricsReceived, metrics);
-
-    // ---------- Учасник: з'єднання з relay ----------
-
-    private bool NeedsSync(RoomState state)
-    {
-        if (state.Status != RoomStatus.Active || state.RelayId is not { } relayId ||
-            state.RoomCode == Volatile.Read(ref leftRoomCode))
-        {
-            return false;
-        }
-
-        if (relayId == self.ParticipantId)
-        {
-            return Volatile.Read(ref client) is not null; // став relay: вихідне з'єднання більше не потрібне
-        }
-
-        return joinedRelayId != relayId ||
-               Volatile.Read(ref client) is not { State: HubConnectionState.Connected } ||
-               state.Participants.All(p => p.Id != self.ParticipantId);
-    }
-
-    // Фонова синхронізація не блокує публікацію стану в Store (інакше Store чекав би сам на себе).
-    // Помилки обробляються всередині SyncLoopAsync.
-    private void ScheduleSync()
-    {
-        Volatile.Write(ref syncRequested, 1);
-
-        if (Interlocked.CompareExchange(ref syncRunning, 1, 0) == 0)
-        {
-            _ = Task.Run(SyncLoopAsync);
-        }
-    }
-
-    private async Task SyncLoopAsync()
-    {
-        while (true)
-        {
-            Volatile.Write(ref syncRequested, 0);
-
             try
             {
-                await SyncAsync();
+                await HandleIncomingAsync(message, cancellationToken);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogWarning(ex, "Failed to (re)join relay; retrying in {Delay}", RetryDelay);
-                await Task.Delay(RetryDelay);
-
-                if (Volatile.Read(ref current) is { } state && NeedsSync(state))
-                {
-                    Volatile.Write(ref syncRequested, 1);
-                }
-            }
-
-            Volatile.Write(ref syncRunning, 0);
-
-            if (Volatile.Read(ref syncRequested) == 0 || Interlocked.CompareExchange(ref syncRunning, 1, 0) != 0)
-            {
-                return;
+                logger.LogError(ex, "Handling {Type} from {From} failed", message.Type, message.From);
             }
         }
     }
 
-    private async Task SyncAsync()
+    public async Task HandleIncomingAsync(PeerMessage message, CancellationToken cancellationToken = default)
     {
-        JoinResult? result = null;
+        ArgumentNullException.ThrowIfNull(message);
 
-        await connectGate.WaitAsync();
-        try
-        {
-            // Завжди працюємо з найновішим станом, а не з тим, що спричинив запуск
-            if (Volatile.Read(ref current) is not { } state || !NeedsSync(state))
-            {
-                return;
-            }
-
-            if (state.RelayId == self.ParticipantId)
-            {
-                await DisposeClientAsync();
-                return;
-            }
-
-            var relay = state.Participants.First(p => p.Id == state.RelayId);
-
-            using (var timeout = new CancellationTokenSource(ConnectTimeout))
-            {
-                await ConnectCoreAsync(relay.Endpoint, timeout.Token);
-            }
-
-            var me = state.Participants.FirstOrDefault(p => p.Id == self.ParticipantId) ?? new Participant
-            {
-                Id = self.ParticipantId,
-                DisplayName = self.DisplayName,
-                Eligibility = HostEligibility.Unknown,
-                Endpoint = self.Endpoint,
-            };
-
-            result = await client!.InvokeAsync<JoinResult>(RoomHubMethods.JoinRoom, new JoinRequest
-            {
-                RoomCode = state.RoomCode,
-                Token = null,
-                Participant = me,
-                KnownState = state,
-            });
-
-            joinedRelayId = result.Success ? result.Room?.RelayId : null;
-            logger.LogInformation("Joined relay {RelayId} at {Endpoint}: {Success} {Failure}",
-                relay.Id, relay.Endpoint, result.Success, result.Failure);
-        }
-        finally
-        {
-            connectGate.Release();
-        }
-
-        // Поза connectGate: Store прийме стан і знову викличе PublishRoomStateAsync
-        if (result?.Room is { } room)
-        {
-            await RaiseAsync(RoomStateChanged, room);
-        }
-    }
-
-    private async Task ConnectCoreAsync(Uri endpoint, CancellationToken cancellationToken)
-    {
-        if (client is { State: HubConnectionState.Connected } && clientEndpoint == endpoint)
+        // ControlChannel віддає Backend лише адресовані цьому вузлу; ControlSignal Backend не стосуються
+        if (message.From == self.ParticipantId || message.To is { } to && to != self.ParticipantId)
         {
             return;
         }
 
-        await DisposeClientAsync();
-
-        var connection = new HubConnectionBuilder()
-            .WithUrl(new Uri(endpoint, HubPath))
-            .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()))
-            .Build();
-
-        connection.On<SignalEnvelope>(nameof(IRoomHubClient.SignalReceived), s => RaiseAsync(SignalReceived, s));
-        connection.On<RoomState>(nameof(IRoomHubClient.RoomStateChanged), s => RaiseAsync(RoomStateChanged, s));
-        connection.On<Heartbeat>(nameof(IRoomHubClient.HeartbeatReceived), h => RaiseAsync(HeartbeatReceived, h));
-        connection.On<NodeMetrics>(nameof(IRoomHubClient.MetricsReceived), m => RaiseAsync(MetricsReceived, m));
-        connection.Closed += async ex =>
+        try
         {
-            if (ReferenceEquals(Volatile.Read(ref client), connection))
+            switch (message.Type)
             {
-                joinedRelayId = null;
+                case PeerMessageType.Heartbeat when Read<Heartbeat>(message) is { } heartbeat &&
+                                                    heartbeat.FromParticipantId == message.From:
+                    await RaiseAsync(HeartbeatReceived, heartbeat);
+                    break;
+
+                case PeerMessageType.Metrics when Read<NodeMetrics>(message) is { } metrics &&
+                                                  metrics.ParticipantId == message.From:
+                    await RaiseAsync(MetricsReceived, metrics);
+                    break;
+
+                // Стан приймається від relay цього стану або від поточного relay (оголошення планового переходу)
+                case PeerMessageType.RoomState when Read<RoomState>(message) is { } state &&
+                                                    (state.RelayId == message.From || Store.State?.RelayId == message.From):
+                    await RaiseAsync(RoomStateChanged, state);
+                    break;
+
+                case PeerMessageType.MediaSignal when Read<SignalEnvelope>(message) is { } signal:
+                    await RaiseAsync(SignalReceived, signal with { FromParticipantId = message.From });
+                    break;
+
+                case PeerMessageType.JoinRequest when Read<JoinRequest>(message) is { } request:
+                    await HandleJoinRequestAsync(message, request, cancellationToken);
+                    break;
+
+                case PeerMessageType.JoinResult when Read<JoinResult>(message) is { } result:
+                    Volatile.Read(ref pendingJoin)?.TrySetResult(result);
+                    break;
+
+                case PeerMessageType.ParticipantLeft:
+                    await HandleLeftAsync(message.From, cancellationToken);
+                    break;
             }
-
-            await RaiseAsync(Disconnected, ex);
-        };
-
-        try
-        {
-            await connection.StartAsync(cancellationToken);
         }
-        catch
+        catch (JsonException ex)
         {
-            await connection.DisposeAsync();
-            throw;
+            logger.LogWarning(ex, "Malformed {Type} message from {From}", message.Type, message.From);
         }
-
-        Volatile.Write(ref client, connection);
-        clientEndpoint = endpoint;
-        joinedRelayId = null;
     }
 
-    private async Task DisposeClientAsync()
+    private async Task HandleJoinRequestAsync(PeerMessage message, JoinRequest request, CancellationToken cancellationToken)
     {
-        var old = Interlocked.Exchange(ref client, null);
-        clientEndpoint = null;
-        joinedRelayId = null;
-
-        if (old is not null)
+        // Вузол входить лише сам за себе
+        if (request.Participant?.Id != message.From)
         {
-            await old.DisposeAsync();
+            return;
         }
+
+        var store = Store;
+
+        if (store.IsRelay)
+        {
+            var result = await store.JoinAsync(request, cancellationToken);
+            logger.LogInformation("Join of {ParticipantId}: {Success} {Failure}", message.From, result.Success, result.Failure);
+            await SendAsync(PeerMessageType.JoinResult, result, message.From, result.Room?.Epoch, cancellationToken);
+            return;
+        }
+
+        if (store.State is { Status: RoomStatus.Active, RelayId: { } relayId } s && s.RoomCode == request.RoomCode)
+        {
+            // Рядок прийняв не relay: переслати relay від імені новачка (відповідь повернеться новачкові flood-ом)
+            await network.SendToNetworkAsync(new PeerMessage
+            {
+                Id = Guid.NewGuid(),
+                From = message.From,
+                To = relayId,
+                Type = PeerMessageType.JoinRequest,
+                Epoch = s.Epoch,
+                Ttl = PeerMessage.InitialTtl,
+                Payload = message.Payload,
+            }, cancellationToken);
+            return;
+        }
+
+        var failure = store.State is { Status: RoomStatus.NoRelay } ? JoinFailure.NoRelay : JoinFailure.RoomNotFound;
+        await SendAsync(PeerMessageType.JoinResult, JoinResult.Fail(failure), message.From, null, cancellationToken);
     }
 
-    private async Task SendToRelayAsync<T>(string method, T payload, CancellationToken cancellationToken)
+    private async Task HandleLeftAsync(Guid participantId, CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref client) is not { State: HubConnectionState.Connected } connection || joinedRelayId is null)
-        {
-            return; // між relay (failover у процесі): повідомлення втрачається, як і в мережі
-        }
+        var store = Store;
 
-        try
+        // Учасника видаляє relay; вихід самого relay кожен вузол обробляє сам, як втрату (ADR-0002, п. 7)
+        if (store.State is { } s && (store.IsRelay || s.RelayId == participantId))
         {
-            await connection.SendAsync(method, payload, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogDebug(ex, "{Method} to relay failed", method);
+            await store.LeaveAsync(participantId, cancellationToken);
         }
     }
 
-    private async Task RaiseAsync<T>(Func<T, Task>? handlers, T argument)
+    // ---------- Внутрішнє ----------
+
+    private Task SendAsync<T>(PeerMessageType type, T payload, Guid? to, long? epoch, CancellationToken cancellationToken) =>
+        network.SendToNetworkAsync(new PeerMessage
+        {
+            Id = Guid.NewGuid(),
+            From = self.ParticipantId,
+            To = to,
+            Type = type,
+            Epoch = epoch,
+            Ttl = PeerMessage.InitialTtl,
+            Payload = JsonSerializer.Serialize(payload, Json),
+        }, cancellationToken);
+
+    private static T? Read<T>(PeerMessage message) => JsonSerializer.Deserialize<T>(message.Payload, Json);
+
+    private static async Task RaiseAsync<T>(Func<T, Task>? handlers, T value)
     {
         if (handlers is null)
         {
@@ -395,14 +253,7 @@ public sealed class RoomHubConnection : IRoomHubConnection
 
         foreach (var handler in handlers.GetInvocationList().Cast<Func<T, Task>>())
         {
-            try
-            {
-                await handler(argument);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Handler for {Type} failed", typeof(T).Name);
-            }
+            await handler(value);
         }
     }
 }

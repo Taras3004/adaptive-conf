@@ -1,8 +1,10 @@
+using System.Net;
 using System.Text.Json.Serialization;
 using AdaptiveConf.API.Connections;
 using AdaptiveConf.API.Hosting;
 using AdaptiveConf.API.Hubs;
 using AdaptiveConf.Application;
+using AdaptiveConf.Application.Contracts;
 using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Interfaces;
 using AdaptiveConf.Application.Options;
@@ -15,28 +17,40 @@ var builder = WebApplication.CreateBuilder(args);
 
 // ---------- Вузол ----------
 
-// Адреса, за якою інші вузли знайдуть цей бекенд: Node:Endpoint або перша адреса з --urls
-var endpoint = new Uri(builder.Configuration["Node:Endpoint"] ?? ToReachable(
-    (builder.Configuration["urls"] ?? "http://localhost:5150").Split(';')[0]));
+// Локальний порт FrontendHub: Node:Port або порт першої адреси з --urls. Kestrel слухає лише 127.0.0.1:
+// вхідних портів на мережевих інтерфейсах немає, вузли спілкуються через DataChannel своїх фронтендів.
+int port = builder.Configuration.GetValue<int?>("Node:Port")
+    ?? new Uri((builder.Configuration["urls"] ?? "http://127.0.0.1:5150").Split(';')[0]
+        .Replace("://+", "://localhost").Replace("://*", "://localhost")).Port;
 
+builder.WebHost.UseUrls();
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, port));
+
+// ParticipantId генерується при кожному запуску: рестарт застосунку = новий учасник (відоме обмеження)
 var identity = new NodeIdentity
 {
     ParticipantId = Guid.NewGuid(),
-    DisplayName = builder.Configuration["Node:DisplayName"] ?? $"Node-{endpoint.Port}",
-    Endpoint = endpoint,
+    DisplayName = builder.Configuration["Node:DisplayName"] ?? $"Node-{port}",
 };
 
+// iceServers для фронтенду (PeerManager, ControlChannel); TURN — лише через конфіг
+IReadOnlyList<IceServerConfig> iceServers = builder.Configuration.GetSection("Node:IceServers").Get<IceServerConfig[]>()
+    ?? [new IceServerConfig { Urls = ["stun:stun.l.google.com:19302"] }];
+
 builder.Services.AddSingleton(identity);
+builder.Services.AddSingleton(iceServers);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(builder.Configuration.GetSection("Room").Get<RoomOptions>() ?? new RoomOptions());
 builder.Services.AddSingleton(builder.Configuration.GetSection("Heartbeat").Get<HeartbeatOptions>() ?? new HeartbeatOptions());
 builder.Services.AddSingleton(builder.Configuration.GetSection("Audit").Get<AuditRepositoryOptions>()
-    ?? new AuditRepositoryOptions { DatabasePath = $"audit-{endpoint.Port}.db" });
+    ?? new AuditRepositoryOptions { DatabasePath = $"audit-{port}.db" });
 
 // Порти
 builder.Services.AddSingleton<RoomHubConnection>();
 builder.Services.AddSingleton<IRoomHubConnection>(sp => sp.GetRequiredService<RoomHubConnection>());
-builder.Services.AddSingleton<IFrontendHubConnection, FrontendHubConnection>();
+builder.Services.AddSingleton<FrontendHubConnection>();
+builder.Services.AddSingleton<IFrontendHubConnection>(sp => sp.GetRequiredService<FrontendHubConnection>());
+builder.Services.AddSingleton<IPeerMessageSender>(sp => sp.GetRequiredService<FrontendHubConnection>());
 builder.Services.AddSingleton<IRelayElector, RelayElector>();
 builder.Services.AddSingleton<ISystemMetricsReceiver, SystemMetricsReceiver>();
 builder.Services.AddSingleton<IEligibilityChecker, EligibilityChecker>();
@@ -52,7 +66,12 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 builder.Services
-    .AddSignalR(options => options.EnableDetailedErrors = builder.Environment.IsDevelopment())
+    .AddSignalR(options =>
+    {
+        options.EnableDetailedErrors = builder.Environment.IsDevelopment();
+        // JoinRoom чекає JoinResult до 10 с; ReceiveFromNetwork того ж клієнта не має стояти за ним у черзі
+        options.MaximumParallelInvocationsPerClient = 2;
+    })
     .AddJsonProtocol(options => options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
 // Angular-фронтенди на будь-якому локальному порту (кілька вікон — кілька вузлів)
@@ -80,13 +99,8 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapHub<FrontendHub>("/hubs/frontend");
-app.MapHub<RoomHub>("/" + RoomHubConnection.HubPath);
 
-app.Logger.LogInformation("Node {ParticipantId} ({DisplayName}) reachable at {Endpoint}",
-    identity.ParticipantId, identity.DisplayName, identity.Endpoint);
+app.Logger.LogInformation("Node {ParticipantId} ({DisplayName}) listening on http://127.0.0.1:{Port}",
+    identity.ParticipantId, identity.DisplayName, port);
 
 await app.RunAsync();
-
-// 0.0.0.0 / + / * — адреси прослуховування, а не адреси, за якими до вузла можна підключитися
-static string ToReachable(string url) =>
-    url.Replace("://0.0.0.0", "://localhost").Replace("://+", "://localhost").Replace("://*", "://localhost");

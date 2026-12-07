@@ -3,31 +3,51 @@
 ## Проєкт
 
 Децентралізована система відеоконференцій з адаптивною гібридною топологією (курсова → диплом).
-Стек: .NET 10, ASP.NET Core + SignalR, Angular, SQLite, ElectronNET.Core. Платформа: лише Chromium/Electron
+Стек: .NET 10, ASP.NET Core + SignalR (лише локально), Angular, SQLite, ElectronNET.Core. Платформа: лише Chromium/Electron
 (`qualityLimitationReason` і `availableOutgoingBitrate` є тільки там).
 
 Кожен вузол = локальний бекенд + Angular-фронтенд. Angular володіє `RTCPeerConnection`; C# порівнює метрики
 й вирішує ролі (Participant / Relay). Режими: Full Mesh (для порівняння) і гібрид з релеєм.
+**Вузли спілкуються між собою через Frontend (RTCDataChannel), а не через сервер.** Перше з'єднання нового учасника
+встановлюється ручним обміном двома рядками: offer (від учасника кімнати) і answer (від гостя). Деталі протоколу: `docs/architecture.md`, розділ «Площина керування».
 
 **Дедлайн: 12.12.2026.** Часу мало: найменше рішення, що проходить тести, краще за найкрасивіше.
 
 ## Джерела правди (читай перед роботою, не змінюй без дозволу)
 
-- `docs/architecture.md` — текстовий опис компонентів, залежностей і потоків (читай першим).
+- `docs/architecture.md` — текстовий опис компонентів, залежностей, потоків і протоколу між вузлами (читай першим).
 - `docs/adr/` — ухвалені рішення (зокрема ADR про втрату relay: таблиця переходів).
 - Діаграми C4 (`.drawio`): бекенд і фронтенд. Компоненти й стрілки на них = контракт між частинами.
+  Діаграми ще не оновлено під новий транспорт: для пунктів із розділу «Відомі розбіжності з діаграмами» авторитетний `architecture.md`.
 - `AdaptiveConf.Application` — Entities, Contracts, Interfaces/Services (порти).
 
 Якщо код суперечить ADR чи діаграмі — зупинись і запитай, не «виправляй» мовчки.
 
 ## Шари (жорстко)
 
-- `Application` — чиста бізнес-логіка і порти. **Не знає про SignalR, UI, HTTP, Angular.**
+- `Application` — чиста бізнес-логіка і порти. **Не знає про SignalR, UI, HTTP, Angular, WebRTC.**
   Порти названі як компоненти діаграми C4 з префіксом `I` (наприклад `IFrontendHubConnection`).
-- `Infrastructure` — реалізації портів (SignalR-клієнт, SQLite, метрики ОС).
-- `API` — класи хабів; hub-client інтерфейси (`IFrontendHubClient`, `IRoomHubClient`) і назви методів — у Application.
-- `Client` — Angular. Без бізнес-рішень про ролі: лише виконує команди й шле метрики.
+- `Infrastructure` — реалізації портів, що не потребують хабів (SQLite, метрики ОС).
+- `API` — локальний `FrontendHub`, hub-client інтерфейси (`IFrontendHubClient`), адаптери `FrontendHubConnection` і `RoomHubConnection`
+  (останній реалізує `IRoomHubConnection`, бо потребує `IHubContext<FrontendHub>`).
+- `Client` — Angular. Без бізнес-рішень про ролі. `ControlChannel` і `BootstrapService` — транспорт і криптографія, **не логіка кімнати**.
 - Не змінюй структуру проєктів. Перед створенням нового файлу подивись, де лежать подібні.
+
+## Транспорт між вузлами (жорстко)
+
+- **Жодного міжвузлового SignalR/HTTP і жодних вхідних портів, крім loopback.** Kestrel слухає лише `127.0.0.1`. Класу `ConferenceHub` не створюй.
+- Лише **два** компоненти створюють `RTCPeerConnection`: `ControlChannel` (data-only, повна сітка між усіма учасниками,
+  один DataChannel `control`, ordered/reliable) і `PeerManager` (медіа). Не змішуй: control-зв'язки не чіпаємо при зміні ролей.
+- `ControlChannel` лише переносить `PeerMessage`: не розбирає `Payload`, не приймає рішень про ролі/епохи. Маршрутизація й `Ttl`: `architecture.md`.
+- **Offer створює той, хто пізніше в `RoomState.Participants`.** Порядок списку лише додається, його не переставляй. Після першого ручного зв'язку
+  решта control-зв'язків встановлюється автоматично через `ControlSignal`.
+- Маршрутизація: flood з `Ttl` і дедуплікацією за `Id`; `Heartbeat` не пересилається. `ParticipantId` генерується при кожному запуску, на диск не зберігається.
+- Рядок обміну: **точно за специфікацією в `architecture.md`** (`ACONF1.` + base64url(deflate-raw(JSON)), без шифрування,
+  одноразовість). Коду кімнати й секрету окремо немає: код кімнати гість бере з offer. Без нових залежностей.
+- Вміст рядків не потрапляє в логи, аудит, SQLite.
+- Допуск до кімнати = учасник вставив answer гостя (його рішення) + `JoinRequest` до relay. Перевірки токена в `JoinRoom` немає.
+- Новому учаснику `HeartbeatService` дає **пільговий період** (10 с або до першого heartbeat): інакше його позначать `Lost`,
+  поки він ще будує зв'язки.
 
 ## Доменні правила
 
@@ -38,13 +58,31 @@
   `RelayElector` у цьому шляху **не запускається** (бюджет ≤3 с). Електор перераховує наступників після і періодично.
 - **`RelayElector` — чиста функція** `Elect(ElectionInput, ElectionOptions)`: без звернень до сервісів/годинника
   (час приходить у `ElectionInput.Now`).
-- **Втрачені учасники:** статус `Lost` + `LostSince` у Store. Вікно повернення 30 с. Стан `NoRelay` описано в ADR.
+- **Втрачені учасники:** статус `Lost` + `LostSince` у Store. Вікно повернення 30 с. Стан `NoRelay` описано в ADR; у ньому нових допусків немає.
 - Жорсткі фільтри електора: NAT не Symmetric, CPU ≤ MaxCpuPercent, `BrowserLimitation != Cpu`, uplink ≥ потрібного.
   CPU ОС — первинна метрика, `qualityLimitationReason` — вторинна.
-- Відомі зміни контрактів (зроби першими): `RoomState.RelayId` → `Guid?`; локальний `FrontendHubConnection` отримує
-  `CreateRoom` і `JoinRoom`.
+- **Відомі зміни контрактів (зроби першими).** Перед правкою напиши власнику короткий текст із запропонованими сигнатурами й дочекайся «ок»:
+  1. `RoomState.RelayId` → `Guid?`; `RoomState.EntryPoint` прибрати (адреси входу більше немає).
+  2. Локальний FrontendHub: `CreateRoom` (повертає `RoomState`), `JoinRoom`; для `PeerMessage`: метод Backend→Angular
+     «надіслати в мережу» і метод Angular→Backend «отримано з мережі»; `LinkStateChanged` (Angular→Backend).
+  3. `IRoomHubConnection` залишається портом, але: `ConnectAsync(Uri)` більше не має сенсу (зв'язок встановлює Frontend);
+     додати `SendMetrics(NodeMetrics)` + подію `MetricsReceived`; додати публікацію `RoomState` усім; додати обробку вхідного `JoinRequest`
+     на relay та відповідь `JoinResult`. Введи тип `PeerMessage` (`Id`, `From`, `To?`, `Type`, `Epoch?`, `Ttl`, `Payload`).
+  4. `IRoomHubClient` і метод `JoinRequest.Token` / `JoinFailure.InvalidToken` більше не використовуються (прибери окремим комітом, якщо нічого не ламається).
 
-## SignalR / Angular — пастки, які вже були
+## Скасовані раніше рішення (не виконуй)
+
+- Tailscale як шлях демо і `docs/run-over-tailscale.md`: не потрібні (мережа між вузлами — ICE/STUN).
+- Перевірка токена в `JoinRoom` після failover: замінена допуском через ручний обмін offer/answer (див. вище).
+- `RoomSecret`, HKDF/AES-GCM-шифрування рядків, окреме введення коду кімнати (рядки join-request/join-accept) і термін дії рядка
+  (10 хв): скасовано 07.12. Каналу передачі рядків довіряємо (обмеження описано в `architecture.md`).
+- ADR-0001: рівень 1 (SignalR-хаб на координаторі) замінений ручним обміном + DataChannel; рівень 2 (rendezvous) лишається «Відкладено».
+  Статус ADR-0001 оновлює власник; ADR-0004 про новий транспорт пише власник.
+- Розділ про мережеві обмеження вже є в `architecture.md`; не переписуй його.
+- Лишається чинним: `iceServers` приходять із конфігу бекенда (за замовчуванням лише STUN), у `PeerManager` і `ControlChannel` без жорстких адрес; TURN не розгортаємо;
+  `EligibilityChecker` залишається заглушкою `Unknown`.
+
+## SignalR / Angular / WebRTC — пастки
 
 - `ConnectionId` змінюється при реконекті → використовуй стабільний `ParticipantId`.
 - JSON: налаштувати `JsonStringEnumConverter` (enum як рядки, не числа).
@@ -52,12 +90,21 @@
   `connection.on(...)` реєструється в конструкторі; `start()` — async з `try/catch`.
 - Ніколи `void promise`; у `catch` не губи оригінальну помилку (rethrow з `cause` або обробити).
 - Асинхронні lifecycle-хуки Angular не `await`-яться.
+- ICE: рядок обміну non-trickle, тож перед серіалізацією чекай `iceGatheringState === 'complete'` із таймаутом ~4 с. SDP одноразовий, не використовуй повторно.
+  Для control-зв'язків `createDataChannel` викликай **до** `createOffer`.
+- Host-кандидати в Chromium можуть бути mDNS-іменами (`*.local`); якщо два вікна/машини в одній мережі не з'єднуються, перевір це першим.
+- Electron: `webPreferences.backgroundThrottling = false`, інакше `StatsCollector` у фоновому вікні сповільнюється.
+- Два екземпляри на одній машині (для тестів): різні порти FrontendHub і різні файли SQLite, інакше вони заважатимуть одне одному.
 
 ## Як працювати
 
-1. **Тести спершу:** таблиця переходів з ADR → тест-кейси для `RoomStateStore`. Для електора — сценарії:
-   поточний relay відсутній; трохи/явно кращий кандидат; активний cooldown; Symmetric NAT з великим uplink;
-   двоє однакових кандидатів (детермінований tie-break).
+1. **Тести спершу.**
+   - `RoomStateStore`: таблиця переходів з ADR; плюс пільговий період нового учасника й відмова в допуску в `NoRelay`.
+   - `RelayElector`: поточний relay відсутній; трохи/явно кращий кандидат; активний cooldown; Symmetric NAT з великим uplink;
+     двоє однакових кандидатів (детермінований tie-break).
+   - `BootstrapService`: round-trip; пошкоджений/обрізаний рядок → помилка; повторне використання;
+     answer, поданий як offer (і навпаки); answer на чуже запрошення.
+   - Адаптер `RoomHubConnection` і `ControlChannel`: з фейковим каналом (без реального WebRTC): маршрутизація `To`, пересилання, `Ttl`.
 2. Малі кроки; після кожного запусти `dotnet build` і `dotnet test` (для фронтенду `ng build`/`ng test`).
    Не стверджуй «готово», поки не запустив.
 3. Нові залежності (NuGet/npm) — лише з дозволу власника.
@@ -66,15 +113,18 @@
 
 ## Пріоритети (MoSCoW)
 
-**Must:** дзвінок 1:1 → Full Mesh (3–4 учасники) → метрики → режим relay + електор → failover ≤3 с
+**Must (порядок):** контракти → `RoomStateStore` + тести → ручний обмін (`BootstrapService`) → control-зв'язок між двома вікнами
+(heartbeat/метрики ходять) → дзвінок 1:1 → Full Mesh (3–4 учасники) → метрики → режим relay + електор → failover ≤3 с
 (симулятор допустимий для вимірювань) → експерименти Mesh vs гібрид → звіт.
-**Could / скорочуємо:** упаковка в Electron, повний SQLite-аудит (мінімальний запис подій достатньо),
-реальне визначення NAT/UPnP (заглушка `Unknown`), публічний rendezvous-хост (лише в ADR).
+**Should:** `LinkStateChanged` як підказка для швидшого виявлення втрати.
+**Could / скорочуємо:** упаковка в Electron, повний SQLite-аудит (мінімальний запис подій достатньо), реальне визначення NAT (заглушка `Unknown`),
+ICE restart через живі зв'язки, SAS-код, `adaptiveconf://`, TURN, публічний rendezvous (лише в ADR).
 
-Запасний варіант, якщо relay-режим не працює до 08.12: Full Mesh на живій мережі + симулятор failover.
+**Якщо control-зв'язок між двома реальними вікнами не передає heartbeat до кінця 08.12 — зупинись і повідом власника.**
+Запасний транспорт сам не вигадуй: рішення за власником.
 
 ## Контрольні точки
 
-- 07.12 — дзвінок 1:1 працює між двома вікнами.
+- 08.12 — ручний обмін працює: control-зв'язок між двома вікнами, дзвінок 1:1.
 - 09.12 — режим relay працює (хоча б 3 учасники).
-- 11.12 — вимірювання failover і порівняння з Mesh готові для звіту.
+- 11.12 — вимірювання failover і порівняння з Mesh готові для звіту (включно з типом пари кандидатів `srflx`/`host`).

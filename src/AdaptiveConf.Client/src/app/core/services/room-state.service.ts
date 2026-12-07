@@ -4,7 +4,7 @@ import { RoomState } from '../contracts/room-state';
 
 const MaxEvents = 50;
 
-// Стан кімнати для UI. Пише CommandHandler (і ConferenceComponent після create/join), читає ConferenceComponent.
+// Стан кімнати для UI. Пише CommandHandler (стан, роль) і ControlChannel (стан зв'язків); читає ConferenceComponent.
 @Injectable({ providedIn: 'root' })
 export class RoomStateService {
   readonly room = signal<RoomState | null>(null);
@@ -22,12 +22,8 @@ export class RoomStateService {
     return room?.participants.find((p) => p.id === room.relayId) ?? null;
   });
 
-  // Запрошення завжди веде на поточного relay (координатора кімнати)
-  readonly invite = computed(() => {
-    const room = this.room();
-    const relay = this.relay();
-    return room && relay ? `${relay.endpoint.replace(/\/$/, '')}/?room=${room.roomCode}` : null;
-  });
+  // Стан control-зв'язків (ControlChannel): peerId → 'open' | 'connecting'
+  readonly controlLinks = signal<Record<string, string>>({});
 
   readonly recovering = computed(() => {
     const room = this.room();
@@ -36,6 +32,10 @@ export class RoomStateService {
 
   setRoom(state: RoomState): void {
     this.room.set(state);
+  }
+
+  setControlLinks(links: Record<string, string>): void {
+    this.controlLinks.set(links);
   }
 
   setRole(role: NodeRole): void {

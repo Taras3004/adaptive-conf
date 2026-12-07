@@ -9,4 +9,7 @@ public static class FrontendHubMethods
     public const string LeaveRoom = nameof(LeaveRoom);
     public const string ReportMetrics = nameof(ReportMetrics);
     public const string SendSignal = nameof(SendSignal);
+    public const string ReceiveFromNetwork = nameof(ReceiveFromNetwork); // PeerMessage, отриманий ControlChannel з мережі
+    public const string LinkStateChanged = nameof(LinkStateChanged);
+    public const string GetIceServers = nameof(GetIceServers);
 }
