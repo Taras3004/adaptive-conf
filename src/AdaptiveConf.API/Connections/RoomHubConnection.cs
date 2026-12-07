@@ -37,6 +37,7 @@ public sealed class RoomHubConnection : IRoomHubConnection
     private Guid? joinedRelayId;
 
     private RoomState? current;
+    private string? leftRoomCode; // вузол вийшов із цієї кімнати: не перепідключатися до її relay
     private int syncRunning;
     private int syncRequested;
 
@@ -62,6 +63,7 @@ public sealed class RoomHubConnection : IRoomHubConnection
         await connectGate.WaitAsync(cancellationToken);
         try
         {
+            Volatile.Write(ref leftRoomCode, null); // явний вхід (у т.ч. повторний у ту саму кімнату)
             await ConnectCoreAsync(endpoint, cancellationToken);
         }
         finally
@@ -85,6 +87,9 @@ public sealed class RoomHubConnection : IRoomHubConnection
 
     public async Task LeaveAsync(CancellationToken cancellationToken = default)
     {
+        // Ставиться до очікування на connectGate: фонова синхронізація, що чекає на нього, уже не перепідключиться
+        Volatile.Write(ref leftRoomCode, Volatile.Read(ref current)?.RoomCode);
+
         await connectGate.WaitAsync(cancellationToken);
         try
         {
@@ -193,7 +198,8 @@ public sealed class RoomHubConnection : IRoomHubConnection
 
     private bool NeedsSync(RoomState state)
     {
-        if (state.Status != RoomStatus.Active || state.RelayId is not { } relayId)
+        if (state.Status != RoomStatus.Active || state.RelayId is not { } relayId ||
+            state.RoomCode == Volatile.Read(ref leftRoomCode))
         {
             return false;
         }

@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using AdaptiveConf.API.Connections;
 using AdaptiveConf.API.Hosting;
 using AdaptiveConf.API.Hubs;
+using AdaptiveConf.Application;
 using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Interfaces;
 using AdaptiveConf.Application.Options;
@@ -42,12 +43,7 @@ builder.Services.AddSingleton<IEligibilityChecker, EligibilityChecker>();
 builder.Services.AddSingleton<IAuditRepository, AuditRepository>();
 
 // Сервіси Application
-builder.Services.AddSingleton<RoomStateStore>();
-builder.Services.AddSingleton<MetricsService>();
-builder.Services.AddSingleton<AuditService>();
-builder.Services.AddSingleton<FailoverHandler>();
-builder.Services.AddSingleton<ReconnectionService>();
-builder.Services.AddSingleton<HeartbeatService>();
+builder.Services.AddApplicationDependencies();
 builder.Services.AddHostedService<NodeLoop>();
 
 // ---------- Веб ----------
@@ -83,7 +79,6 @@ app.UseCors("CorsPolicy");
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-app.MapHub<ChatHub>("/hub");
 app.MapHub<FrontendHub>("/hubs/frontend");
 app.MapHub<RoomHub>("/" + RoomHubConnection.HubPath);
 

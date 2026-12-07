@@ -1,0 +1,83 @@
+<p>
+  Backend: {{ hub.backendUrl }} | hub: {{ hub.connectionState() }}
+  | me: {{ hub.node()?.displayName }} ({{ short(hub.node()?.participantId ?? '') }})
+  | role: {{ roomState.role() }}
+  @if (roomState.room(); as room) {
+    | room: {{ room.roomCode }} | mode: {{ room.mode }} | status: {{ room.status }} | epoch: {{ room.epoch }}
+  }
+</p>
+
+@if (roomState.recovering()) {
+  <p><b>ВІДНОВЛЕННЯ...</b></p>
+}
+@if (hub.lastError(); as hubError) {
+  <p>Hub error: {{ hubError }}</p>
+}
+@if (error(); as e) {
+  <p>Error: {{ e }}</p>
+}
+
+@if (!roomState.inRoom()) {
+  <fieldset>
+    <legend>Create room</legend>
+    Name: <input #createName [value]="hub.node()?.displayName ?? ''" />
+    Mode:
+    <select #createMode>
+      <option value="Relay">Relay</option>
+      <option value="FullMesh">FullMesh</option>
+    </select>
+    <label><input #createSynthetic type="checkbox" /> synthetic video</label>
+    <button [disabled]="busy()" (click)="create(createName.value, createMode.value, createSynthetic.checked)">Create</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Join room</legend>
+    Invite: <input #joinInvite size="40" placeholder="http://localhost:5150/?room=ABC123" />
+    Name: <input #joinName [value]="hub.node()?.displayName ?? ''" />
+    <label><input #joinSynthetic type="checkbox" /> synthetic video</label>
+    <button [disabled]="busy()" (click)="join(joinInvite.value, joinName.value, joinSynthetic.checked)">Join</button>
+  </fieldset>
+} @else {
+  <p>
+    Invite: <input readonly size="40" [value]="roomState.invite() ?? '(no relay)'" />
+    <button [disabled]="busy()" (click)="leave()">Leave</button>
+  </p>
+}
+
+<div>
+  @if (localMedia.stream(); as local) {
+    <div style="display: inline-block; margin: 4px">
+      <video width="320" height="180" autoplay playsinline [muted]="true" [srcObject]="local"></video>
+      <br />me ({{ localMedia.source() }})
+    </div>
+  }
+  @for (remote of remoteVideos(); track remote.stream.id) {
+    <div style="display: inline-block; margin: 4px">
+      <video width="320" height="180" autoplay playsinline [srcObject]="remote.stream"></video>
+      <br />{{ remote.name }} (via {{ short(remote.viaPeerId) }})
+    </div>
+  }
+</div>
+
+@if (roomState.inRoom()) {
+  <table border="1" cellpadding="3">
+    <tr>
+      <th>Name</th><th>Id</th><th>Status</th><th>Relay</th><th>Successor #</th>
+      <th>Eligibility</th><th>Connection</th><th>Initiator</th>
+    </tr>
+    @for (p of participants(); track p.id) {
+      <tr>
+        <td>{{ p.displayName }}{{ p.isSelf ? ' (me)' : '' }}</td>
+        <td>{{ short(p.id) }}</td>
+        <td>{{ p.status }}{{ p.lostSince ? ' since ' + p.lostSince : '' }}</td>
+        <td>{{ p.isRelay ? 'RELAY' : '' }}</td>
+        <td>{{ p.successorIndex >= 0 ? p.successorIndex + 1 : '' }}</td>
+        <td>{{ p.eligibility }}</td>
+        <td>{{ p.connection?.connectionState ?? '' }}</td>
+        <td>{{ p.connection ? p.connection.isInitiator : '' }}</td>
+      </tr>
+    }
+  </table>
+}
+
+<pre>{{ roomState.events().join('\n') }}</pre>

@@ -1,12 +1,10 @@
-import { Component, signal } from '@angular/core';
-import { ChatComponent } from './shared/components/chat.component';
+import { Component } from '@angular/core';
+import { ConferenceComponent } from './shared/components/conference.component';
 
 @Component({
-  imports: [ChatComponent],
+  imports: [ConferenceComponent],
   selector: 'app-root',
   styleUrl: './app.css',
   templateUrl: './app.html',
 })
-export class App {
-  protected readonly title = signal('AdaptiveConf.Client');
-}
+export class App {}

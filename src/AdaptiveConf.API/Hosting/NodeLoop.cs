@@ -45,9 +45,9 @@ public sealed class NodeLoop : BackgroundService
     {
         // RoomHubConnection → FrontendHubConnection (віддалені сигнали), → RoomStateStore (стан), → MetricsService
         roomHub.SignalReceived += signal =>
-            store.CheckEpoch(signal.Epoch) == EpochStatus.Stale ? Task.CompletedTask : frontend.DeliverSignalAsync(signal);
-        roomHub.RoomStateChanged += state => store.ApplyRemoteStateAsync(state);
-        roomHub.HeartbeatReceived += hb => heartbeat.HandleHeartbeatAsync(hb);
+            store.CheckEpoch(signal.Epoch) == EpochStatus.Stale ? Task.CompletedTask : frontend.DeliverSignalAsync(signal, cancellationToken);
+        roomHub.RoomStateChanged += state => store.ApplyRemoteStateAsync(state, cancellationToken);
+        roomHub.HeartbeatReceived += hb => heartbeat.HandleHeartbeatAsync(hb, cancellationToken);
         roomHub.MetricsReceived += m =>
         {
             metrics.ReportRemote(m);
@@ -71,7 +71,7 @@ public sealed class NodeLoop : BackgroundService
 
         while (await WaitAsync(timer, ct))
         {
-            await RunAsync("heartbeat", () => heartbeat.TickAsync(ct), ct);
+            await RunAsync("heartbeat", () => heartbeat.TickAsync(ct));
         }
     }
 
@@ -83,13 +83,13 @@ public sealed class NodeLoop : BackgroundService
         while (await WaitAsync(timer, ct))
         {
             tick++;
-            await RunAsync("expire", () => reconnection.ExpireAsync(ct), ct);
-            await RunAsync("probe", () => reconnection.ProbeAsync(ct), ct);
-            await RunAsync("metrics", () => metrics.PublishLocalAsync(ct), ct);
+            await RunAsync("expire", () => reconnection.ExpireAsync(ct));
+            await RunAsync("probe", () => reconnection.ProbeAsync(ct));
+            await RunAsync("metrics", () => metrics.PublishLocalAsync(ct));
 
             if (tick % ElectionEveryTicks == 0)
             {
-                await RunAsync("election", () => store.RecalculateSuccessorsAsync(ct), ct);
+                await RunAsync("election", () => store.RecalculateSuccessorsAsync(ct));
             }
         }
     }
@@ -106,14 +106,11 @@ public sealed class NodeLoop : BackgroundService
         }
     }
 
-    private async Task RunAsync(string name, Func<Task> action, CancellationToken ct)
+    private async Task RunAsync(string name, Func<Task> action)
     {
         try
         {
             await action();
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
         }
         catch (Exception ex)
         {

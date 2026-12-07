@@ -32,6 +32,9 @@ public sealed class FrontendHub : Hub<IFrontendHubClient>
         await store.ResyncFrontendAsync(Context.ConnectionAborted);
     }
 
+    // Фронтенду потрібен свій ParticipantId (позначка «ви», відновлення після перезавантаження сторінки)
+    public NodeIdentity GetNode() => self;
+
     public async Task<RoomState> CreateRoom(CreateRoomRequest request)
     {
         var code = RandomNumberGenerator.GetString(RoomCodeAlphabet, 6);
@@ -80,6 +83,29 @@ public sealed class FrontendHub : Hub<IFrontendHubClient>
         }
 
         return result;
+    }
+
+    // Вихід цього вузла. Relay спершу передає роль першому живому наступнику (той самий перехід, що й
+    // при втраті, ADR-0002) і розсилає новий стан; учасник повідомляє relay. Потім локальна копія закривається.
+    public async Task LeaveRoom()
+    {
+        var ct = Context.ConnectionAborted;
+
+        if (store.State is not { Status: not RoomStatus.Closed })
+        {
+            return;
+        }
+
+        bool wasRelay = store.IsRelay;
+
+        await roomHub.LeaveAsync(ct);
+
+        if (wasRelay)
+        {
+            await store.LeaveAsync(self.ParticipantId, ct);
+        }
+
+        await store.CloseLocalAsync(ct);
     }
 
     public async Task SendSignal(SignalEnvelope signal)

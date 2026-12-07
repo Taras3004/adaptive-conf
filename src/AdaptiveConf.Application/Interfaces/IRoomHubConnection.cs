@@ -14,6 +14,8 @@ public interface IRoomHubConnection : IAsyncDisposable
     // Вхід у кімнату через вузол, до якого виконано ConnectAsync
     Task<JoinResult> JoinAsync(JoinRequest request, CancellationToken cancellationToken = default);
 
+    // Вихід цього вузла: повідомити relay (якщо з'єднання є) і більше не перепідключатися до цієї кімнати
+    // до наступного ConnectAsync
     Task LeaveAsync(CancellationToken cancellationToken = default);
 
     // Relay: доставити адресату; учасник: передати relay

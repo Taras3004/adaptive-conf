@@ -226,6 +226,38 @@ public sealed class RoomStateStore
         return transition;
     }
 
+    // Цей вузол вийшов із кімнати: локальна копія закривається (фронтенд отримує Closed і команди роз'єднання).
+    // Іншим вузлам нічого не розсилається: relay дізнається через LeaveRoom, а якщо виходить сам relay —
+    // спершу викликається LeaveAsync(self), що передає роль наступнику.
+    public async Task<RoomTransition?> CloseLocalAsync(CancellationToken cancellationToken = default)
+    {
+        RoomTransition? transition;
+
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var before = state;
+
+            if (before is null || before.Status == RoomStatus.Closed)
+            {
+                return null;
+            }
+
+            ranking = [];
+            formerRelayId = null;
+            lastSwitchAt = null;
+
+            transition = Commit(before, before with { Status = RoomStatus.Closed }, RoomEventType.Left, self.ParticipantId);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        await PublishAsync(transition, cancellationToken);
+        return transition;
+    }
+
     // ---------- Втрата і повернення (ADR-0002) ----------
 
     // Рядки 1–3: учасник втрачений / relay втрачений (є або немає Active наступника).
@@ -397,6 +429,13 @@ public sealed class RoomStateStore
         try
         {
             var before = state;
+
+            // Поза кімнатою приймається лише стан, у якому є цей вузол (напр. запізніла розсилка
+            // після виходу, де нас уже немає, кімнату не «воскрешає»)
+            if ((before is null || before.Status == RoomStatus.Closed) && Find(incoming.Participants, self.ParticipantId) is null)
+            {
+                return null;
+            }
 
             if (before is not null && before.Status != RoomStatus.Closed)
             {
