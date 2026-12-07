@@ -23,9 +23,9 @@
 ## Шари (жорстко)
 
 - `Application` — чиста бізнес-логіка і порти. **Не знає про SignalR, UI, HTTP, Angular.**
-  Порти названі за функцією (наприклад `IMediaController`), не за транспортом.
+  Порти названі як компоненти діаграми C4 з префіксом `I` (наприклад `IFrontendHubConnection`).
 - `Infrastructure` — реалізації портів (SignalR-клієнт, SQLite, метрики ОС).
-- `API` — хаби й hub-client інтерфейси (`IConferenceHubClient`, `IUiHubClient`) живуть тут.
+- `API` — класи хабів; hub-client інтерфейси (`IFrontendHubClient`, `IRoomHubClient`) і назви методів — у Application.
 - `Client` — Angular. Без бізнес-рішень про ролі: лише виконує команди й шле метрики.
 - Не змінюй структуру проєктів. Перед створенням нового файлу подивись, де лежать подібні.
 
@@ -41,7 +41,7 @@
 - **Втрачені учасники:** статус `Lost` + `LostSince` у Store. Вікно повернення 30 с. Стан `NoRelay` описано в ADR.
 - Жорсткі фільтри електора: NAT не Symmetric, CPU ≤ MaxCpuPercent, `BrowserLimitation != Cpu`, uplink ≥ потрібного.
   CPU ОС — первинна метрика, `qualityLimitationReason` — вторинна.
-- Відомі зміни контрактів (зроби першими): `RoomState.RelayId` → `Guid?`; локальний UiHub отримує
+- Відомі зміни контрактів (зроби першими): `RoomState.RelayId` → `Guid?`; локальний `FrontendHubConnection` отримує
   `CreateRoom` і `JoinRoom`.
 
 ## SignalR / Angular — пастки, які вже були

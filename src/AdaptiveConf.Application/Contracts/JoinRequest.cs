@@ -8,4 +8,7 @@ public sealed record JoinRequest
     public required string RoomCode { get; init; }
     public required string? Token { get; init; }
     public required Participant Participant { get; init; }
+
+    // Стан, який знає вузол, що входить (повторний вхід після зміни relay). Хост приймає його, якщо епоха вища.
+    public RoomState? KnownState { get; init; }
 }

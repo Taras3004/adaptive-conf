@@ -1,4 +1,5 @@
 using AdaptiveConf.Application.Contracts;
+using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Interfaces;
 
 namespace AdaptiveConf.Application.Services;
@@ -15,6 +16,20 @@ public sealed class AuditService
         this.time = time;
     }
 
-    public Task RecordAsync(RoomTransition transition, CancellationToken cancellationToken = default) =>
-        throw new NotImplementedException();
+    public Task RecordAsync(RoomTransition transition, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transition);
+
+        var s = transition.Current;
+
+        return repository.AddAsync(new AuditEntry
+        {
+            At = time.GetUtcNow(),
+            RoomCode = s.RoomCode,
+            Epoch = s.Epoch,
+            Event = transition.Event,
+            ParticipantId = transition.ParticipantId,
+            Details = $"status={s.Status}; relay={s.RelayId?.ToString() ?? "none"}; participants={s.Participants.Count}",
+        }, cancellationToken);
+    }
 }

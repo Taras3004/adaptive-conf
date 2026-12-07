@@ -9,8 +9,12 @@ public sealed record RoomState
     public required long Epoch { get; init; }
     public required TopologyMode Mode { get; init; }
     public required RoomStatus Status { get; init; }
-    public required Guid? RelayId { get; init; } // null у FullMesh і в стані NoRelay
+
+    // Relay = координатор кімнати: на ньому живе RoomHub, до якого підключені інші вузли.
+    // У режимі Relay він же ретранслює медіа; у FullMesh — лише координує сигналізацію.
+    // null лише в стані NoRelay.
+    public required Guid? RelayId { get; init; }
+
     public required IReadOnlyList<Guid> Successors { get; init; } // упорядкований: перший Active стає relay
     public required IReadOnlyList<Participant> Participants { get; init; }
-    public required Uri? EntryPoint { get; init; } // куди заходять нові учасники; null, якщо вхід зараз неможливий
 }

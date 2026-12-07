@@ -10,35 +10,41 @@
 
 | Компонент | Відповідальність | Залежить від (стрілки) |
 |---|---|---|
-| `FrontendHubConnection` | Локальний SignalR-хаб (UiHub) для свого Angular. Приймає метрики, offers/answers, запити create/join. Надсилає команди, стан кімнати, віддалені сигнали | → `MetricsReceiver` (метрики), → `RoomHubConnection` (сигнали, create/join), → Frontend |
-| `RoomHubConnection` | Зв'язок з іншими вузлами (ConferenceHub: сигнали, стан кімнати, пінги, метрики інших) | → `FrontendHubConnection` (вхідні сигнали), → `RoomStateStore` (отримані стани), → `MetricsReceiver` (метрики інших), → інший вузол |
-| `RoomStateStore` | **Єдине джерело правди про кімнату і автомат переходів.** `RoomState` (Epoch, RelayId?, Successors, Participants зі статусом Active/Lost + LostSince). Єдиний писар | → `RoomHubConnection` (публікує стан), → `RelayElector` (перерахунок наступників), → `AuditService` |
+| `FrontendHubConnection` | Локальний SignalR-хаб для свого Angular. Приймає метрики, offers/answers, запити create/join. Надсилає команди, стан кімнати, віддалені сигнали | → `MetricsService` (метрики), → `RoomHubConnection` (сигнали, create/join), → Frontend |
+| `RoomHubConnection` | Зв'язок з іншими вузлами (хаб кімнати: сигнали, стан кімнати, пінги, метрики) | → `FrontendHubConnection` (вхідні сигнали), → `RoomStateStore` (отримані стани), → `MetricsService` (метрики інших), → інший вузол |
+| `RoomStateStore` | **Єдине джерело правди про кімнату і автомат переходів.** `RoomState` (Epoch, RelayId?, Successors, Participants зі статусом Active/Lost + LostSince). Єдиний писар | → `RoomHubConnection` (публікує стан), → `FrontendHubConnection` (публікує стан), → `RelayElector` (перерахунок наступників), → `AuditService` |
 | `HeartbeatService` | Шле пінги, виявляє мовчання >3 с, виявляє повернення | → `RoomHubConnection` (пінги), → `RoomStateStore` (читає учасників), → `FailoverHandler` (втрачений), → `ReconnectionService` (знову відповів) |
 | `FailoverHandler` | Реагує на втрату; якщо втрачений був relay — просить Store підняти наступника | → `RoomStateStore` |
 | `ReconnectionService` | Вікно повернення 30 с: позначає повернення, видаляє прострочених | → `RoomStateStore` |
-| `RelayElector` | Чиста функція вибору relay і списку наступників. Не робить I/O | читає `MetricsReceiver` (на діаграмі); у коді вхід збирає викликач |
-| `MetricsReceiver` | Агрегує метрики: свого фронтенду, ОС, eligibility, інших вузлів | ← `FrontendHubConnection`, `SystemMetricsReceiver`, `EligibilityChecker`, `RoomHubConnection` |
-| `SystemMetricsReceiver` | Семплер CPU ОС (первинна метрика), згладжений | → `MetricsReceiver` |
-| `EligibilityChecker` | NAT-клас і Eligible/NotEligible/Unknown для цього вузла | → `MetricsReceiver` |
+| `RelayElector` | Чиста функція вибору relay і списку наступників. Не робить I/O | читає `MetricsService` (на діаграмі); у коді вхід збирає викликач |
+| `MetricsService` | Агрегує метрики: свого фронтенду, ОС, eligibility, інших вузлів. Публікує свої метрики іншим вузлам | ← `FrontendHubConnection`, `SystemMetricsReceiver`, `EligibilityChecker`, `RoomHubConnection`; → `RoomHubConnection` (свої метрики віддаленим учасникам) |
+| `SystemMetricsReceiver` | Семплер CPU ОС (первинна метрика), згладжений | → `MetricsService` |
+| `EligibilityChecker` | NAT-клас і Eligible/NotEligible/Unknown для цього вузла | → `MetricsService` |
 | `AuditService` → `AuditRepository` | Журнал подій кімнати | → SQLite |
 
 ## Backend — відповідність портам (`AdaptiveConf.Application`)
 
-- `RelayElector` ↔ `IRelayProvider`
-- `RoomHubConnection` ↔ `ISignalingTransport` (реалізація в Infrastructure)
-- `FrontendHubConnection` ↔ `IMediaController` (реалізація в API/Infrastructure; Application про SignalR не знає)
-- `SystemMetricsReceiver` ↔ `IHostMetricsSource`
+Порти названі як компоненти діаграми з префіксом `I`.
+
+- `RelayElector` ↔ `IRelayElector` (реалізація `RelayElector` в Application)
+- `RoomHubConnection` ↔ `IRoomHubConnection` (реалізація в Infrastructure)
+- `FrontendHubConnection` ↔ `IFrontendHubConnection` (реалізація в API; Application про SignalR не знає)
+- `SystemMetricsReceiver` ↔ `ISystemMetricsReceiver`
 - `EligibilityChecker` ↔ `IEligibilityChecker`
+- `AuditRepository` ↔ `IAuditRepository`
+
+Hub-client інтерфейси (`IFrontendHubClient`, `IRoomHubClient`) і назви методів хабів (`FrontendHubMethods`,
+`RoomHubMethods`) — теж в Application; класи хабів (наслідують `Hub<T>`) — в API.
 
 Пропонована прив'язка до шарів (перевір): `RoomStateStore`, `HeartbeatService`, `FailoverHandler`,
-`ReconnectionService`, `RelayElector`, `MetricsReceiver`, `AuditService` — Application;
+`ReconnectionService`, `RelayElector`, `MetricsService`, `AuditService` — Application;
 хаб-з'єднання, SQLite-репозиторій, семплер ОС — Infrastructure/API.
 
 ## Frontend — компоненти
 
 | Компонент | Відповідальність | Залежить від |
 |---|---|---|
-| `BackendHubClient` | SignalR-клієнт до локального UiHub. Приймає команди, стан кімнати, віддалені сигнали; шле метрики, сигнали, create/join | ↔ Backend; → `CommandHandler`; (віддалені сигнали → `PeerManager`) |
+| `BackendHubClient` | SignalR-клієнт до локального `FrontendHubConnection`. Приймає команди, стан кімнати, віддалені сигнали; шле метрики, сигнали, create/join | ↔ Backend; → `CommandHandler`; → `PeerManager` (віддалені сигнали) |
 | `CommandHandler` | Відкидає команди з нижчою епохою; розкладає решту | → `PeerManager` (connect/disconnect, set role), → `RoomStateService` |
 | `PeerManager` | Володіє всіма `RTCPeerConnection`: offer/answer, ICE (з чергою до `setRemoteDescription`), обмеження до VP8 | → `BackendHubClient` (сигнали), → `RelayForwarder`, → `ConferenceComponent` (віддалені потоки) |
 | `LocalMediaService` | `getUserMedia`, локальний потік | → `PeerManager` |
@@ -49,8 +55,9 @@
 
 ## Ключові потоки
 
-**Метрики.** `StatsCollector` → `BackendHubClient` → `FrontendHubConnection` → `MetricsReceiver`.
-Паралельно CPU ОС і eligibility. Метрики інших вузлів приходять через `RoomHubConnection`.
+**Метрики.** `StatsCollector` → `BackendHubClient` → `FrontendHubConnection` → `MetricsService`.
+Паралельно CPU ОС і eligibility. `MetricsService` публікує свої метрики іншим вузлам через `RoomHubConnection`;
+метрики інших вузлів приходять звідти ж.
 
 **Сигналізація.** `PeerManager` створює offer → `BackendHubClient` → `FrontendHubConnection` →
 `RoomHubConnection` → інший вузол → його `FrontendHubConnection` → його `BackendHubClient` → його `PeerManager`.

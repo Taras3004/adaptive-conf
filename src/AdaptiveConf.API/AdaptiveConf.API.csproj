@@ -10,12 +10,13 @@
     <PackageReference Include="ElectronNET.Core" Version="0.6.0" />
     <PackageReference Include="ElectronNET.Core.AspNet" Version="0.6.0" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="8.0.33" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="8.0.*" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
-    <PackageReference Include="System.Text.Json" Version="11.0.0-rc.3.26522.148" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../AdaptiveConf.Application/AdaptiveConf.Application.csproj" />
+    <ProjectReference Include="../AdaptiveConf.Infrastructure/AdaptiveConf.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>
