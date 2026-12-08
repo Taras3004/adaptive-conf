@@ -106,6 +106,19 @@ export function traceIce(pc: RTCPeerConnection, label: string): void {
   });
   pc.addEventListener('icegatheringstatechange', () => log('gathering', pc.iceGatheringState));
   pc.addEventListener('iceconnectionstatechange', () => log('ice', pc.iceConnectionState));
+
+  // Пари кандидатів кожні 5 с, поки триває перевірка: після failed Chrome їх прибирає зі статистики
+  const timer = setInterval(() => {
+    if (pc.connectionState === 'closed' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      if (pc.connectionState === 'closed') {
+        clearInterval(timer);
+      }
+      return;
+    }
+    if (pc.iceConnectionState === 'checking' || pc.iceConnectionState === 'disconnected') {
+      dumpIceStats(pc, label).catch((err: unknown) => console.error(`[ice ${label}] stats dump failed`, err));
+    }
+  }, 5000);
   pc.addEventListener('connectionstatechange', () => {
     log('connection', pc.connectionState);
     if (pc.connectionState === 'failed') {
@@ -134,6 +147,14 @@ export async function dumpIceStats(pc: RTCPeerConnection, label: string): Promis
     s ? `${s.candidateType ?? '?'} ${s.protocol ?? ''} ${s.address ?? s.ip ?? '?'}:${s.port ?? '?'}` : '?';
 
   console.warn(`[ice ${label}] state: ice=${pc.iceConnectionState} connection=${pc.connectionState} gathering=${pc.iceGatheringState}`);
+  const pairs = stats.filter((s) => s.type === 'candidate-pair');
+  console.warn(`[ice ${label}] ${pairs.length} candidate pairs`);
+  pairs.forEach((p) =>
+    console.warn(
+      `[ice ${label}] pair ${describe(byId.get(p.localCandidateId ?? ''))} -> ${describe(byId.get(p.remoteCandidateId ?? ''))}` +
+        ` state=${p.state} reqSent=${p.requestsSent} respRecv=${p.responsesReceived} reqRecv=${p.requestsReceived} respSent=${p.responsesSent}`,
+    ),
+  );
   console.table(
     stats
       .filter((s) => s.type === 'candidate-pair')
