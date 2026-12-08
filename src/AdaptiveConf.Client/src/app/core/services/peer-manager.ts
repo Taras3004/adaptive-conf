@@ -6,6 +6,7 @@ import { BackendHubClient } from './backend-hub-client';
 import { LocalMediaService } from './local-media.service';
 import { ForwardingTargets, RelayForwarder } from './relay-forwarder';
 import { RoomStateService } from './room-state.service';
+import { traceIce } from './ice'; // Debug
 
 const EmptyGuid = '00000000-0000-0000-0000-000000000000';
 // Offer може загубитися (напр. новий учасник ще будує control-зв'язки і маршруту до нього поки немає).
@@ -124,6 +125,7 @@ export class PeerManager implements ForwardingTargets {
 
     const stream = await this.localMedia.getStream();
     const pc = new RTCPeerConnection({ iceServers: await this.hub.getIceServers() });
+    traceIce(pc, `media↔${command.peerId.substring(0, 8)}`); // Debug
     const entry: PeerEntry = {
       peerId: command.peerId,
       pc,

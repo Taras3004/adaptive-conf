@@ -1,7 +1,8 @@
 import { inject, Injectable } from '@angular/core';
 import { BackendHubClient } from './backend-hub-client';
 import { ControlChannel } from './control-channel';
-import { waitForIceGathering, waitForOpen } from './ice';
+// Debug (було): import { waitForIceGathering, waitForOpen } from './ice';
+import { logRemoteCandidates, traceIce, waitForIceGathering, waitForOpen } from './ice';
 
 export type ExchangeType = 'offer' | 'answer';
 
@@ -60,6 +61,7 @@ export class BootstrapService {
     const self = this.requireSelf();
 
     const pc = new RTCPeerConnection({ iceServers: await this.hub.getIceServers() });
+    traceIce(pc, 'invite'); // Debug
     const channel = pc.createDataChannel('control', { ordered: true }); // до createOffer
     const inviteId = crypto.randomUUID();
     this.invites.set(inviteId, { pc, channel, roomCode });
@@ -87,8 +89,11 @@ export class BootstrapService {
     }
 
     this.invites.delete(answer.inviteId);
+    logRemoteCandidates(answer.sdp, 'invite'); // Debug
+    console.log(`[ice invite] answer pasted at ${new Date().toISOString()}`); // Debug
     await invite.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-    await waitForOpen(invite.channel, AcceptOpenTimeoutMs);
+    // Debug (було): await waitForOpen(invite.channel, AcceptOpenTimeoutMs);
+    await waitForOpen(invite.channel, AcceptOpenTimeoutMs, invite.pc, 'invite');
     this.control.adopt(answer.participantId, invite.pc, invite.channel);
 
     return { participantId: answer.participantId, displayName: answer.displayName };
@@ -103,6 +108,8 @@ export class BootstrapService {
     this.cancelGuest();
 
     const pc = new RTCPeerConnection({ iceServers: await this.hub.getIceServers() });
+    traceIce(pc, 'guest'); // Debug
+    logRemoteCandidates(offer.sdp, 'guest'); // Debug
     const channel = new Promise<RTCDataChannel>((resolve) => (pc.ondatachannel = (event) => resolve(event.channel)));
     const invite: InviteInfo = { roomCode: offer.roomCode, inviterId: offer.participantId, inviterName: offer.displayName };
     this.guest = { pc, channel, invite };
@@ -120,6 +127,7 @@ export class BootstrapService {
       displayName,
       sdp: pc.localDescription?.sdp ?? '',
     });
+    console.log(`[ice guest] answer created at ${new Date().toISOString()}; send it back quickly`); // Debug
     return { answer, invite };
   }
 
@@ -131,7 +139,8 @@ export class BootstrapService {
     }
 
     const channel = await guest.channel;
-    await waitForOpen(channel, AcceptOpenTimeoutMs);
+    // Debug (було): await waitForOpen(channel, AcceptOpenTimeoutMs);
+    await waitForOpen(channel, AcceptOpenTimeoutMs, guest.pc, 'guest');
 
     this.guest = null;
     this.control.adopt(guest.invite.inviterId, guest.pc, channel);

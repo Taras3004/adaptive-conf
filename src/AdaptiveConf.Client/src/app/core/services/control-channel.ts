@@ -3,7 +3,8 @@ import { LinkState, PeerMessageType } from '../contracts/enums';
 import { InitialTtl, PeerMessage } from '../contracts/peer-message';
 import { RoomState } from '../contracts/room-state';
 import { BackendHubClient } from './backend-hub-client';
-import { shortId, waitForIceGathering } from './ice';
+// Debug (було): import { shortId, waitForIceGathering } from './ice';
+import { shortId, traceIce, waitForIceGathering } from './ice';
 import { RoomStateService } from './room-state.service';
 
 // Повідомлення без прямого зв'язку з адресатом пересилаються лише цих типів. Heartbeat — ніколи:
@@ -235,6 +236,7 @@ export class ControlChannel {
 
   private async initiate(peerId: string): Promise<void> {
     const pc = new RTCPeerConnection({ iceServers: await this.hub.getIceServers() });
+    traceIce(pc, `control→${shortId(peerId)}`); // Debug
     // DataChannel — до createOffer, інакше в SDP не буде m=application
     const channel = pc.createDataChannel('control', { ordered: true });
     if (this.links.has(peerId)) {
@@ -277,6 +279,7 @@ export class ControlChannel {
     }
 
     const pc = new RTCPeerConnection({ iceServers: await this.hub.getIceServers() });
+    traceIce(pc, `control←${shortId(peerId)}`); // Debug
     const entry = this.addLink(peerId, pc, null);
     pc.ondatachannel = (event) => this.bindChannel(entry, event.channel);
 
