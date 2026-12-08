@@ -1,4 +1,4 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, isDevMode, signal } from '@angular/core';
 import {
   HubConnection,
   HubConnectionBuilder,
@@ -26,8 +26,9 @@ export type BackendCommand =
   | { type: 'setRole'; command: SetRoleCommand }
   | { type: 'roomState'; state: RoomState };
 
-// Бекенд слухає лише 127.0.0.1
-const DefaultBackendUrl = 'http://127.0.0.1:5150';
+// Бекенд слухає лише 127.0.0.1. Зібраний фронтенд (ng build) віддає сам бекенд (wwwroot, вікно Electron),
+// тож адреса = origin сторінки; під ng serve — порт бекенду за замовчуванням.
+const DefaultBackendUrl = isDevMode() ? 'http://127.0.0.1:5150' : window.location.origin;
 const RetryDelayMs = 5000;
 
 // SignalR-клієнт до локального FrontendHubConnection. Лише транспорт: нічого не інжектить,
@@ -35,7 +36,7 @@ const RetryDelayMs = 5000;
 // PeerMessage «надіслати в мережу» — ControlChannel (через підписку).
 @Injectable({ providedIn: 'root' })
 export class BackendHubClient {
-  // Кожне вікно = свій вузол: адреса бекенду з ?backend=http://127.0.0.1:5151
+  // Кожне вікно = свій вузол: адреса бекенду з ?backend=http://127.0.0.1:5151 (для ng serve)
   readonly backendUrl = new URLSearchParams(window.location.search).get('backend') ?? DefaultBackendUrl;
 
   readonly connectionState = signal<HubConnectionState>(HubConnectionState.Disconnected);

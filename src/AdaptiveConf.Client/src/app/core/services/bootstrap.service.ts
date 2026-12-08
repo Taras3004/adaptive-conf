@@ -1,8 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 import { BackendHubClient } from './backend-hub-client';
 import { ControlChannel } from './control-channel';
-// Debug (було): import { waitForIceGathering, waitForOpen } from './ice';
-import { logRemoteCandidates, traceIce, waitForIceGathering, waitForOpen } from './ice';
+import { waitForIceGathering, waitForOpen } from './ice';
 
 export type ExchangeType = 'offer' | 'answer';
 
@@ -27,8 +26,6 @@ export class BootstrapError extends Error {}
 
 const Prefix = 'ACONF1.';
 const AcceptOpenTimeoutMs = 20_000;
-// Гість перезапускає перевірки після кожного failed (~15 с у Chrome), поки чекає на вставку answer: ~10 хв
-const MaxGuestRechecks = 40;
 
 interface PendingInvite {
   pc: RTCPeerConnection;
@@ -63,7 +60,6 @@ export class BootstrapService {
     const self = this.requireSelf();
 
     const pc = new RTCPeerConnection({ iceServers: await this.hub.getIceServers() });
-    traceIce(pc, 'invite'); // Debug
     const channel = pc.createDataChannel('control', { ordered: true }); // до createOffer
     const inviteId = crypto.randomUUID();
     this.invites.set(inviteId, { pc, channel, roomCode });
@@ -91,11 +87,8 @@ export class BootstrapService {
     }
 
     this.invites.delete(answer.inviteId);
-    logRemoteCandidates(answer.sdp, 'invite'); // Debug
-    console.log(`[ice invite] answer pasted at ${new Date().toISOString()}`); // Debug
     await invite.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-    // Debug (було): await waitForOpen(invite.channel, AcceptOpenTimeoutMs);
-    await waitForOpen(invite.channel, AcceptOpenTimeoutMs, invite.pc, 'invite');
+    await waitForOpen(invite.channel, AcceptOpenTimeoutMs);
     this.control.adopt(answer.participantId, invite.pc, invite.channel);
 
     return { participantId: answer.participantId, displayName: answer.displayName };
@@ -110,15 +103,12 @@ export class BootstrapService {
     this.cancelGuest();
 
     const pc = new RTCPeerConnection({ iceServers: await this.hub.getIceServers() });
-    traceIce(pc, 'guest'); // Debug
-    logRemoteCandidates(offer.sdp, 'guest'); // Debug
     const channel = new Promise<RTCDataChannel>((resolve) => (pc.ondatachannel = (event) => resolve(event.channel)));
     const invite: InviteInfo = { roomCode: offer.roomCode, inviterId: offer.participantId, inviterName: offer.displayName };
     this.guest = { pc, channel, invite };
 
     await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
     await pc.setLocalDescription(await pc.createAnswer());
-    this.keepChecking(pc, offer.sdp);
     await waitForIceGathering(pc);
 
     const answer = await this.seal({
@@ -130,7 +120,6 @@ export class BootstrapService {
       displayName,
       sdp: pc.localDescription?.sdp ?? '',
     });
-    console.log(`[ice guest] answer created at ${new Date().toISOString()}; send it back quickly`); // Debug
     return { answer, invite };
   }
 
@@ -142,40 +131,11 @@ export class BootstrapService {
     }
 
     const channel = await guest.channel;
-    // Debug (було): await waitForOpen(channel, AcceptOpenTimeoutMs);
-    await waitForOpen(channel, AcceptOpenTimeoutMs, guest.pc, 'guest');
+    await waitForOpen(channel, AcceptOpenTimeoutMs);
 
     this.guest = null;
     this.control.adopt(guest.invite.inviterId, guest.pc, channel);
     return guest.invite;
-  }
-
-  // Між різними мережами (NAT, що фільтрує вхідні пакети) пакети того, хто запросив, пройдуть до гостя лише через
-  // «отвір», який NAT гостя відкрив власними перевірками. Chrome припиняє перевірки через ~15 с (failed), а answer
-  // повертається месенджером довше — отвір закривається. Тому, поки гість чекає, після кожного failed кандидати
-  // того, хто запросив, додаються знову з новим foundation: Chrome сприймає їх як нові і знову шле перевірки.
-  // Коли answer вставлено, з'єднання встановлюється і зі стану failed.
-  private keepChecking(pc: RTCPeerConnection, offerSdp: string): void {
-    const candidates = offerSdp
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('a=candidate:'))
-      .map((line) => line.substring('a='.length));
-    let round = 0;
-
-    pc.addEventListener('connectionstatechange', () => {
-      if (pc.connectionState !== 'failed' || this.guest?.pc !== pc || round >= MaxGuestRechecks) {
-        return;
-      }
-
-      round++;
-      console.log(`[ice guest] re-adding inviter candidates, round ${round}`); // Debug
-      for (const candidate of candidates) {
-        const renewed = candidate.replace(/^candidate:(\S+)/, (_, foundation: string) => `candidate:${foundation}r${round}`);
-        pc.addIceCandidate({ candidate: renewed, sdpMLineIndex: 0 }).catch((err: unknown) =>
-          console.warn('[ice guest] re-adding candidate failed', err),
-        );
-      }
-    });
   }
 
   cancelGuest(): void {

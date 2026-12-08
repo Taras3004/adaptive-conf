@@ -1,9 +1,13 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>e2862638-2ded-45f7-abc7-5a4b9dd50be7</UserSecretsId>
+    <!-- Кілька вузлів на одній машині = кілька вікон Electron -->
+    <ElectronSingleInstance>false</ElectronSingleInstance>
+    <ClientDir>$(MSBuildProjectDirectory)/../AdaptiveConf.Client/</ClientDir>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,5 +21,24 @@
     <ProjectReference Include="../AdaptiveConf.Application/AdaptiveConf.Application.csproj" />
     <ProjectReference Include="../AdaptiveConf.Infrastructure/AdaptiveConf.Infrastructure.csproj" />
   </ItemGroup>
+
+  <!-- Angular збирається в wwwroot (angular.json → outputPath), бекенд віддає його сам: один процес на вузол.
+       Інкрементально: лише якщо змінились файли клієнта. Пропустити: -p:SkipClientBuild=true -->
+  <ItemGroup>
+    <ClientSource Include="$(ClientDir)src/**/*;$(ClientDir)public/**/*;$(ClientDir)angular.json;$(ClientDir)package.json" Exclude="$(ClientDir)src/**/*.spec.ts" />
+  </ItemGroup>
+
+  <Target Name="BuildClient" BeforeTargets="BeforeBuild" Condition="'$(SkipClientBuild)' != 'true'"
+          Inputs="@(ClientSource)" Outputs="$(MSBuildProjectDirectory)/wwwroot/index.html">
+    <Exec Command="npm ci" WorkingDirectory="$(ClientDir)" Condition="!Exists('$(ClientDir)node_modules')" />
+    <Exec Command="npx ng build" WorkingDirectory="$(ClientDir)" />
+  </Target>
+
+  <!-- npm 11+ блокує install-скрипти пакетів (allowScripts), тож postinstall electron не завантажує бінарник.
+       Запускаємо його явно, якщо Electron ще не завантажено. -->
+  <Target Name="EnsureElectronBinary" AfterTargets="ElectronConfigureApp"
+          Condition="Exists('$(OutDir).electron/node_modules/electron/install.js') AND !Exists('$(OutDir).electron/node_modules/electron/path.txt')">
+    <Exec Command="node install.js" WorkingDirectory="$(OutDir).electron/node_modules/electron" />
+  </Target>
 
 </Project>

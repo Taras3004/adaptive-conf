@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Text.Json.Serialization;
 using AdaptiveConf.API.Connections;
 using AdaptiveConf.API.Hosting;
@@ -12,6 +12,8 @@ using AdaptiveConf.Application.Services;
 using AdaptiveConf.Infrastructure.Audit;
 using AdaptiveConf.Infrastructure.Eligibility;
 using AdaptiveConf.Infrastructure.Metrics;
+using ElectronNET.API;
+using ElectronNET.API.Entities;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -25,6 +27,32 @@ int port = builder.Configuration.GetValue<int?>("Node:Port")
 
 builder.WebHost.UseUrls();
 builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, port));
+
+// Node:Electron=true — вузол відкриває власне вікно Electron з фронтендом із wwwroot (той самий процес).
+// Без прапорця — звичайний бекенд (ng serve або браузер на http://127.0.0.1:{port}).
+if (builder.Configuration.GetValue<bool>("Node:Electron"))
+{
+    builder.UseElectron(args, async () =>
+    {
+        var window = await Electron.WindowManager.CreateWindowAsync(new BrowserWindowOptions
+        {
+            Width = 1280,
+            Height = 900,
+            Show = false,
+            Title = $"AdaptiveConf :{port}",
+            WebPreferences = new WebPreferences
+            {
+                // Інакше StatsCollector у фоновому вікні сповільнюється
+                BackgroundThrottling = false,
+                // ElectronNET за замовчуванням вмикає Node у сторінці: тоді SignalR-клієнт вважає себе Node.js
+                // і Angular не стартує (білий екран). IPC не потрібен — сторінка звичайна, як у браузері.
+                NodeIntegration = false,
+                ContextIsolation = true,
+            },
+        }, $"http://127.0.0.1:{port}/");
+        window.OnReadyToShow += () => window.Show();
+    });
+}
 
 // ParticipantId генерується при кожному запуску: рестарт застосунку = новий учасник (відоме обмеження)
 var identity = new NodeIdentity
