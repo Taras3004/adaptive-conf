@@ -27,6 +27,8 @@ export class BootstrapError extends Error {}
 
 const Prefix = 'ACONF1.';
 const AcceptOpenTimeoutMs = 20_000;
+// Гість перезапускає перевірки після кожного failed (~15 с у Chrome), поки чекає на вставку answer: ~10 хв
+const MaxGuestRechecks = 40;
 
 interface PendingInvite {
   pc: RTCPeerConnection;
@@ -116,6 +118,7 @@ export class BootstrapService {
 
     await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
     await pc.setLocalDescription(await pc.createAnswer());
+    this.keepChecking(pc, offer.sdp);
     await waitForIceGathering(pc);
 
     const answer = await this.seal({
@@ -145,6 +148,34 @@ export class BootstrapService {
     this.guest = null;
     this.control.adopt(guest.invite.inviterId, guest.pc, channel);
     return guest.invite;
+  }
+
+  // Між різними мережами (NAT, що фільтрує вхідні пакети) пакети того, хто запросив, пройдуть до гостя лише через
+  // «отвір», який NAT гостя відкрив власними перевірками. Chrome припиняє перевірки через ~15 с (failed), а answer
+  // повертається месенджером довше — отвір закривається. Тому, поки гість чекає, після кожного failed кандидати
+  // того, хто запросив, додаються знову з новим foundation: Chrome сприймає їх як нові і знову шле перевірки.
+  // Коли answer вставлено, з'єднання встановлюється і зі стану failed.
+  private keepChecking(pc: RTCPeerConnection, offerSdp: string): void {
+    const candidates = offerSdp
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('a=candidate:'))
+      .map((line) => line.substring('a='.length));
+    let round = 0;
+
+    pc.addEventListener('connectionstatechange', () => {
+      if (pc.connectionState !== 'failed' || this.guest?.pc !== pc || round >= MaxGuestRechecks) {
+        return;
+      }
+
+      round++;
+      console.log(`[ice guest] re-adding inviter candidates, round ${round}`); // Debug
+      for (const candidate of candidates) {
+        const renewed = candidate.replace(/^candidate:(\S+)/, (_, foundation: string) => `candidate:${foundation}r${round}`);
+        pc.addIceCandidate({ candidate: renewed, sdpMLineIndex: 0 }).catch((err: unknown) =>
+          console.warn('[ice guest] re-adding candidate failed', err),
+        );
+      }
+    });
   }
 
   cancelGuest(): void {
