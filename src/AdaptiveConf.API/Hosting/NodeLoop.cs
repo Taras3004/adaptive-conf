@@ -1,4 +1,4 @@
-using AdaptiveConf.API.Connections;
+﻿using AdaptiveConf.API.Connections;
 using AdaptiveConf.Application.Enums;
 using AdaptiveConf.Application.Interfaces;
 using AdaptiveConf.Application.Options;
@@ -20,6 +20,7 @@ public sealed class NodeLoop : BackgroundService
     private readonly HeartbeatService heartbeat;
     private readonly ReconnectionService reconnection;
     private readonly MetricsService metrics;
+    private readonly AuditService audit;
     private readonly HeartbeatOptions heartbeatOptions;
     private readonly ILogger<NodeLoop> logger;
 
@@ -31,6 +32,7 @@ public sealed class NodeLoop : BackgroundService
         HeartbeatService heartbeat,
         ReconnectionService reconnection,
         MetricsService metrics,
+        AuditService audit,
         HeartbeatOptions heartbeatOptions,
         ILogger<NodeLoop> logger)
     {
@@ -41,6 +43,7 @@ public sealed class NodeLoop : BackgroundService
         this.heartbeat = heartbeat;
         this.reconnection = reconnection;
         this.metrics = metrics;
+        this.audit = audit;
         this.heartbeatOptions = heartbeatOptions;
         this.logger = logger;
     }
@@ -101,8 +104,16 @@ public sealed class NodeLoop : BackgroundService
             if (tick % ElectionEveryTicks == 0)
             {
                 await RunAsync("election", () => store.RecalculateSuccessorsAsync(ct));
+                await RunAsync("audit", () => audit.FlushAsync(ct));
             }
         }
+    }
+
+    // Закриття застосунку без виходу з кімнати: зберегти трафік і час сесії
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await RunAsync("audit", () => audit.FlushAsync(CancellationToken.None));
+        await base.StopAsync(cancellationToken);
     }
 
     private static async Task<bool> WaitAsync(PeriodicTimer timer, CancellationToken ct)

@@ -25,9 +25,13 @@ export class RoomStateService {
   // Стан control-зв'язків (ControlChannel): peerId → 'open' | 'connecting'
   readonly controlLinks = signal<Record<string, string>>({});
 
+  // Після зміни relay (режим Relay) — поки не прийшов перший кадр через нового relay; пише FailoverProbe
+  readonly mediaRecovering = signal(false);
+
+  // Індикатор «ВІДНОВЛЕННЯ...»: немає relay або медіа ще перебудовується після його зміни
   readonly recovering = computed(() => {
     const room = this.room();
-    return room !== null && (room.status === 'NoRelay' || room.participants.some((p) => p.status === 'Lost'));
+    return room !== null && room.status !== 'Closed' && (room.status === 'NoRelay' || this.mediaRecovering());
   });
 
   setRoom(state: RoomState): void {

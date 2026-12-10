@@ -6,6 +6,7 @@ import {
   LogLevel,
 } from '@microsoft/signalr';
 import { Subject } from 'rxjs';
+import { AuditEntry, FailoverReport, SessionRecord } from '../contracts/audit';
 import { ConnectToPeerCommand, DisconnectFromPeerCommand, SetRoleCommand } from '../contracts/commands';
 import { FrontendClientMethods, FrontendHubMethods } from '../contracts/hub-methods';
 import { MetricsReport } from '../contracts/metrics-report';
@@ -126,6 +127,19 @@ export class BackendHubClient {
 
   linkStateChanged(report: LinkStateReport): Promise<void> {
     return this.connection.invoke(FrontendHubMethods.LinkStateChanged, report);
+  }
+
+  // Локальний журнал (SQLite): сесії, новіші першими, і події однієї сесії
+  getSessions(): Promise<SessionRecord[]> {
+    return this.connection.invoke<SessionRecord[]>(FrontendHubMethods.GetSessions);
+  }
+
+  getSessionEvents(sessionId: number): Promise<AuditEntry[]> {
+    return this.connection.invoke<AuditEntry[]>(FrontendHubMethods.GetSessionEvents, sessionId);
+  }
+
+  reportFailover(report: FailoverReport): Promise<void> {
+    return this.connection.invoke(FrontendHubMethods.ReportFailover, report);
   }
 
   // iceServers з конфігу бекенда (без жорстких адрес у PeerManager і ControlChannel); кешуються

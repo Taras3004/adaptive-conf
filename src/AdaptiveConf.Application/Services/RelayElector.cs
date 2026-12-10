@@ -1,4 +1,4 @@
-using AdaptiveConf.Application.Contracts;
+﻿using AdaptiveConf.Application.Contracts;
 using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Enums;
 using AdaptiveConf.Application.Interfaces;
@@ -18,7 +18,7 @@ public class RelayElector : IRelayElector
         double requiredUploadKbps = RequiredUploadKbps(candidates.Count);
 
         var ranked = candidates
-            .Where(c => PassesFilters(c, requiredUploadKbps))
+            .Where(PassesFilters)
             .Select(c => new Ranked(c.ParticipantId, Score(c, requiredUploadKbps)))
             .OrderByDescending(x => x.Score)
             .ThenBy(x => x.Id)
@@ -54,11 +54,14 @@ public class RelayElector : IRelayElector
             : Result(ElectionOutcome.Elected, best.Id, ranked);
     }
 
-    private bool PassesFilters(NodeMetrics nodeMetrics, double requiredUploadKbps) =>
+    // Жорсткий фільтр каналу — лише «здатен відправити хоча б один потік»: availableOutgoingBitrate — це оцінка
+    // одного з'єднання, а не всього каналу вузла, тож повну потребу relay (N−1)²·b нею не перевірити.
+    // Повна потреба враховується в оцінці (складова U).
+    private bool PassesFilters(NodeMetrics nodeMetrics) =>
         nodeMetrics.Nat != NatClass.Symmetric &&
         nodeMetrics.CpuPercent <= options.MaxCpuPercent &&
         nodeMetrics.BrowserLimitation != QualityLimitationReason.Cpu &&
-        nodeMetrics.AvailableUploadKbps >= requiredUploadKbps;
+        nodeMetrics.AvailableUploadKbps >= options.PerStreamKbps;
 
     private double Score(NodeMetrics nodeMetrics, double requiredUploadKbps)
     {
@@ -80,10 +83,11 @@ public class RelayElector : IRelayElector
             options.EligibilityWeight * reachable;
     }
 
+    // Вихідний трафік relay: кожному з N−1 учасників — потоки решти N−1 вузлів (N−2 переслані + власний)
     private double RequiredUploadKbps(int participantCount)
     {
         int otherParticipants = Math.Max(participantCount - 1, 0);
-        return otherParticipants * options.PerStreamKbps;
+        return otherParticipants * otherParticipants * options.PerStreamKbps;
     }
 
     private static double Goodness(double value, double worst) =>

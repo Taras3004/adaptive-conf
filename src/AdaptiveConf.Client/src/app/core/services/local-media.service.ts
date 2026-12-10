@@ -11,6 +11,11 @@ export class LocalMediaService {
   readonly stream = signal<MediaStream | null>(null);
   readonly source = signal<'camera' | 'synthetic' | null>(null);
 
+  // Mute/unmute: трек лишається в з'єднаннях (без повторного узгодження), лише перестає нести сигнал
+  // (тиша / чорний кадр). Relay пересилає той самий трек, тож вимкнення діє для всіх учасників.
+  readonly audioEnabled = signal(true);
+  readonly videoEnabled = signal(true);
+
   // Задається з UI до create/join
   synthetic = false;
   label = '';
@@ -23,12 +28,24 @@ export class LocalMediaService {
     return this.pending;
   }
 
+  setAudioEnabled(enabled: boolean): void {
+    this.audioEnabled.set(enabled);
+    this.stream()?.getAudioTracks().forEach((track) => (track.enabled = enabled));
+  }
+
+  setVideoEnabled(enabled: boolean): void {
+    this.videoEnabled.set(enabled);
+    this.stream()?.getVideoTracks().forEach((track) => (track.enabled = enabled));
+  }
+
   // Після виходу з кімнати: звільнити камеру; наступний create/join отримає потік заново
   async stop(): Promise<void> {
     const pending = this.pending;
     this.pending = null;
     this.stream.set(null);
     this.source.set(null);
+    this.audioEnabled.set(true);
+    this.videoEnabled.set(true);
 
     if (pending) {
       (await pending).getTracks().forEach((track) => track.stop());
@@ -56,6 +73,8 @@ export class LocalMediaService {
       }
     }
 
+    stream.getAudioTracks().forEach((track) => (track.enabled = this.audioEnabled()));
+    stream.getVideoTracks().forEach((track) => (track.enabled = this.videoEnabled()));
     this.stream.set(stream);
     return stream;
   }

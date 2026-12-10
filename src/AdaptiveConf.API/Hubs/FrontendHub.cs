@@ -1,5 +1,6 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using AdaptiveConf.API.Connections;
+using AdaptiveConf.API.Hosting;
 using AdaptiveConf.Application.Contracts;
 using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Enums;
@@ -18,6 +19,8 @@ public sealed class FrontendHub : Hub<IFrontendHubClient>
     private readonly IRoomHubConnection roomHub;
     private readonly RoomHubConnection network;
     private readonly MetricsService metrics;
+    private readonly AuditService audit;
+    private readonly ExperimentRecorder experiment;
     private readonly IReadOnlyList<IceServerConfig> iceServers;
     private readonly NodeIdentity self;
     private readonly ILogger<FrontendHub> logger;
@@ -27,6 +30,8 @@ public sealed class FrontendHub : Hub<IFrontendHubClient>
         IRoomHubConnection roomHub,
         RoomHubConnection network,
         MetricsService metrics,
+        AuditService audit,
+        ExperimentRecorder experiment,
         IReadOnlyList<IceServerConfig> iceServers,
         NodeIdentity self,
         ILogger<FrontendHub> logger)
@@ -35,6 +40,8 @@ public sealed class FrontendHub : Hub<IFrontendHubClient>
         this.roomHub = roomHub;
         this.network = network;
         this.metrics = metrics;
+        this.audit = audit;
+        this.experiment = experiment;
         this.iceServers = iceServers;
         this.self = self;
         this.logger = logger;
@@ -125,8 +132,23 @@ public sealed class FrontendHub : Hub<IFrontendHubClient>
         await roomHub.SendSignalAsync(signal with { FromParticipantId = self.ParticipantId }, Context.ConnectionAborted);
     }
 
-    public Task ReportMetrics(MetricsReport report) =>
-        metrics.ReportLocalAsync(report with { ParticipantId = self.ParticipantId }, Context.ConnectionAborted);
+    public async Task ReportMetrics(MetricsReport report)
+    {
+        var own = report with { ParticipantId = self.ParticipantId };
+        await metrics.ReportLocalAsync(own, Context.ConnectionAborted);
+        await audit.AddTrafficAsync(own, Context.ConnectionAborted);
+        experiment.RecordMetrics(own);
+    }
+
+    // ---------- Журнал (SQLite) ----------
+
+    public Task<IReadOnlyList<SessionRecord>> GetSessions() => audit.GetSessionsAsync(50, Context.ConnectionAborted);
+
+    public Task<IReadOnlyList<AuditEntry>> GetSessionEvents(long sessionId) =>
+        audit.GetSessionEntriesAsync(sessionId, Context.ConnectionAborted);
+
+    // Вимірювання часу відновлення від фронтенду → консоль і CSV
+    public void ReportFailover(FailoverReport report) => experiment.RecordFailover(report);
 
     // ControlChannel отримав PeerMessage з мережі, адресований цьому вузлу
     public void ReceiveFromNetwork(PeerMessage message) => network.Enqueue(message);

@@ -5,12 +5,14 @@ import { BootstrapService } from '../../core/services/bootstrap.service';
 import { LocalMediaService } from '../../core/services/local-media.service';
 import { PeerManager, short } from '../../core/services/peer-manager';
 import { RoomStateService } from '../../core/services/room-state.service';
+import { JournalComponent } from './journal.component';
 
-// Мінімальний UI для тестування: лише функціонал.
+// Мінімальний UI: лише функціонал, без дизайну (прості глобальні стилі в styles.css).
 // Вхід: учасник кімнати створює offer (запрошення) → гість вставляє його і повертає answer → учасник вставляє answer.
 @Component({
   templateUrl: 'conference.component.html',
   selector: 'conference-component',
+  imports: [JournalComponent],
 })
 export class ConferenceComponent implements OnInit {
   readonly hub = inject(BackendHubClient);
@@ -30,6 +32,14 @@ export class ConferenceComponent implements OnInit {
   // Учасник кімнати: запрошення і результат прийняття
   readonly inviteText = signal<string | null>(null);
   readonly accepted = signal<string | null>(null);
+  private readonly acceptedGuestId = signal<string | null>(null);
+
+  // «… connected, joining» ховається, щойно гість з'явився в кімнаті
+  readonly acceptedText = computed(() => {
+    const guest = this.acceptedGuestId();
+    const joined = guest !== null && (this.roomState.room()?.participants.some((p) => p.id === guest) ?? false);
+    return joined ? null : this.accepted();
+  });
 
   readonly participants = computed(() => {
     const room = this.roomState.room();
@@ -84,6 +94,7 @@ export class ConferenceComponent implements OnInit {
       const guest = await this.bootstrap.acceptAnswer(answer);
       this.inviteText.set(null);
       this.accepted.set(`${guest.displayName} (${short(guest.participantId)}) connected, joining…`);
+      this.acceptedGuestId.set(guest.participantId);
     });
   }
 
@@ -125,6 +136,10 @@ export class ConferenceComponent implements OnInit {
       this.inviteText.set(null);
       this.accepted.set(null);
     });
+  }
+
+  copy(text: string): void {
+    navigator.clipboard.writeText(text).catch((err: unknown) => this.error.set(`Copy failed: ${String(err)}`));
   }
 
   private async prepareMedia(displayName: string, synthetic: boolean): Promise<void> {

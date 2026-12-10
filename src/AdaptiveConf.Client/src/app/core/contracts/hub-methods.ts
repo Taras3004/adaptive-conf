@@ -9,6 +9,9 @@ export const FrontendHubMethods = {
   ReceiveFromNetwork: 'ReceiveFromNetwork',
   LinkStateChanged: 'LinkStateChanged',
   GetIceServers: 'GetIceServers',
+  GetSessions: 'GetSessions',
+  GetSessionEvents: 'GetSessionEvents',
+  ReportFailover: 'ReportFailover',
 } as const;
 
 // Методи, які бекенд викликає на фронтенді (AdaptiveConf.Application.Interfaces.IFrontendHubClient)

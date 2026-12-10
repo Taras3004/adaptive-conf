@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using AdaptiveConf.Application.Contracts;
 using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Enums;
@@ -23,6 +23,9 @@ public sealed class HeartbeatService
 
     // Для вузлів, від яких ще не було пінгу, тут дедлайн пільгового періоду мінус Timeout
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> lastSeen = new();
+
+    // Час останнього реального пінгу від вузла (не видаляється при втраті) — для вимірювання failover
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> lastHeard = new();
 
     public HeartbeatService(
         IRoomHubConnection roomHub,
@@ -86,13 +89,18 @@ public sealed class HeartbeatService
             return;
         }
 
-        lastSeen[heartbeat.FromParticipantId] = time.GetUtcNow();
+        var now = time.GetUtcNow();
+        lastSeen[heartbeat.FromParticipantId] = now;
+        lastHeard[heartbeat.FromParticipantId] = now;
 
         if (s.Participants.FirstOrDefault(p => p.Id == heartbeat.FromParticipantId) is { Status: ParticipantStatus.Lost })
         {
             await reconnection.HandleReturnedAsync(heartbeat.FromParticipantId, cancellationToken);
         }
     }
+
+    public DateTimeOffset? LastHeardFrom(Guid participantId) =>
+        lastHeard.TryGetValue(participantId, out var at) ? at : null;
 
     private IEnumerable<Guid> Watched(RoomState s)
     {

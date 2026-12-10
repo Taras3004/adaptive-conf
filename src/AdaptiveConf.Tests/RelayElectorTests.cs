@@ -1,4 +1,4 @@
-using AdaptiveConf.Application.Contracts;
+﻿using AdaptiveConf.Application.Contracts;
 using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Enums;
 using AdaptiveConf.Application.Services;
@@ -85,5 +85,25 @@ public sealed class RelayElectorTests
 
         Assert.Equal(G(3), first.RelayId);
         Assert.Equal(G(3), second.RelayId);
+    }
+
+    [Fact]
+    public void UplinkBelowOneStream_IsFilteredOut()
+    {
+        var result = Elect(null, null, M(G(1), uploadKbps: 1_000), M(G(2), rttMs: 250));
+
+        Assert.Equal(G(2), result.RelayId);
+        Assert.DoesNotContain(G(1), result.CandidatesIdsSorted);
+    }
+
+    [Fact]
+    public void UplinkBelowFullRelayNeed_PassesFilter_LargerUplinkRanksHigher()
+    {
+        // N = 4: потреба relay (N−1)²·b = 13 500 кбіт/с; обидва нижче неї, але понад один потік
+        var result = Elect(null, null, M(G(1), uploadKbps: 3_000), M(G(2), uploadKbps: 9_000), M(G(3), uploadKbps: 2_000), M(G(4), uploadKbps: 1_600));
+
+        Assert.Equal(ElectionOutcome.Elected, result.Outcome);
+        Assert.Equal(G(2), result.RelayId);
+        Assert.Equal([G(1), G(3), G(4)], result.CandidatesIdsSorted);
     }
 }

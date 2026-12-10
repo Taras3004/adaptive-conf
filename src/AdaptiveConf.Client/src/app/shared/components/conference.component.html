@@ -1,103 +1,119 @@
-<p>
-  Backend: {{ hub.backendUrl }} | hub: {{ hub.connectionState() }}
-  | me: {{ hub.node()?.displayName }} ({{ short(hub.node()?.participantId ?? '') }})
-  | role: {{ roomState.role() }}
+<header class="bar">
+  <b>AdaptiveConf</b>
+  <span>me: {{ hub.node()?.displayName }} ({{ short(hub.node()?.participantId ?? '') }})</span>
+  <span>backend: {{ hub.connectionState() }}</span>
+  <span>role: {{ roomState.role() }}</span>
   @if (roomState.room(); as room) {
-    | room: {{ room.roomCode }} | mode: {{ room.mode }} | status: {{ room.status }} | epoch: {{ room.epoch }}
+    <span>room: <b>{{ room.roomCode }}</b></span>
+    <span>mode: {{ room.mode }}</span>
+    <span>status: {{ room.status }}</span>
+    <span>epoch: {{ room.epoch }}</span>
   }
-</p>
+</header>
 
 @if (roomState.recovering()) {
-  <p><b>ВІДНОВЛЕННЯ...</b></p>
+  <p class="banner">ВІДНОВЛЕННЯ...</p>
 }
 @if (hub.lastError(); as hubError) {
-  <p>Hub error: {{ hubError }}</p>
+  <p class="error">Backend: {{ hubError }}</p>
 }
 @if (error(); as e) {
-  <p>Error: {{ e }}</p>
+  <p class="error">Error: {{ e }}</p>
 }
 
 @if (!roomState.inRoom()) {
-  <fieldset>
-    <legend>Create room</legend>
-    Name: <input #createName [value]="hub.node()?.displayName ?? ''" />
-    Mode:
-    <select #createMode>
-      <option value="Relay">Relay</option>
-      <option value="FullMesh">FullMesh</option>
-    </select>
-    <label><input #createSynthetic type="checkbox" /> synthetic video</label>
-    <button [disabled]="busy()" (click)="create(createName.value, createMode.value, createSynthetic.checked)">Create</button>
-  </fieldset>
+  <div class="row">
+    <section class="card">
+      <h3>Create room</h3>
+      <label>Name <input #createName [value]="hub.node()?.displayName ?? ''" /></label>
+      <label>
+        Mode
+        <select #createMode>
+          <option value="Relay">Relay</option>
+          <option value="FullMesh">FullMesh</option>
+        </select>
+      </label>
+      <label class="check"><input #createSynthetic type="checkbox" /> synthetic video</label>
+      <button class="primary" [disabled]="busy()" (click)="create(createName.value, createMode.value, createSynthetic.checked)">
+        Create room
+      </button>
+    </section>
 
-  <fieldset>
-    <legend>Join room</legend>
-    Paste offer (invite):<br />
-    <textarea #offerIn id="offerIn" rows="4" cols="100"></textarea><br />
-    Name: <input #joinName [value]="hub.node()?.displayName ?? ''" />
-    <label><input #joinSynthetic type="checkbox" /> synthetic video</label>
-    <button [disabled]="busy()" (click)="answer(offerIn.value, joinName.value, joinSynthetic.checked)">Create answer</button>
-    @if (answerText(); as a) {
-      <p>
-        Send this answer back:<br />
-        <textarea id="answerOut" readonly rows="4" cols="100">{{ a }}</textarea>
-      </p>
-    }
-    @if (guestStatus(); as status) {
-      <p>{{ status }}</p>
-    }
-  </fieldset>
+    <section class="card grow">
+      <h3>Join room</h3>
+      <label>Paste invite (offer)</label>
+      <textarea #offerIn id="offerIn" rows="4"></textarea>
+      <label>Name <input #joinName [value]="hub.node()?.displayName ?? ''" /></label>
+      <label class="check"><input #joinSynthetic type="checkbox" /> synthetic video</label>
+      <button class="primary" [disabled]="busy()" (click)="answer(offerIn.value, joinName.value, joinSynthetic.checked)">
+        Create answer
+      </button>
+      @if (answerText(); as a) {
+        <label>Send this answer back</label>
+        <textarea id="answerOut" readonly rows="4">{{ a }}</textarea>
+        <button (click)="copy(a)">Copy</button>
+      }
+      @if (guestStatus(); as status) {
+        <p class="muted">{{ status }}</p>
+      }
+    </section>
+  </div>
 } @else {
-  <p>
-    Room: {{ roomState.room()?.roomCode }}
-    <button [disabled]="busy()" (click)="leave()">Leave</button>
-  </p>
-  <fieldset>
-    <legend>Invite</legend>
-    <button [disabled]="busy()" (click)="invite()">Create offer</button>
-    @if (inviteText(); as offer) {
-      <p>
-        Send this offer to the guest:<br />
-        <textarea id="offerOut" readonly rows="4" cols="100">{{ offer }}</textarea>
-      </p>
-      <p>
-        Paste the guest's answer:<br />
-        <textarea #answerIn id="answerIn" rows="4" cols="100"></textarea><br />
-        <button [disabled]="busy()" (click)="acceptAnswer(answerIn.value)">Accept answer</button>
-      </p>
-    }
-    @if (accepted(); as a) {
-      <p>{{ a }}</p>
-    }
-  </fieldset>
+  <div class="toolbar">
+    <button [class.off]="!localMedia.audioEnabled()" (click)="localMedia.setAudioEnabled(!localMedia.audioEnabled())">
+      {{ localMedia.audioEnabled() ? 'Mic on' : 'Mic off' }}
+    </button>
+    <button [class.off]="!localMedia.videoEnabled()" (click)="localMedia.setVideoEnabled(!localMedia.videoEnabled())">
+      {{ localMedia.videoEnabled() ? 'Camera on' : 'Camera off' }}
+    </button>
+    <button [disabled]="busy()" (click)="invite()">Invite</button>
+    <button class="danger" [disabled]="busy()" (click)="leave()">Leave</button>
+  </div>
+
+  @if (inviteText() || acceptedText()) {
+    <section class="card">
+      @if (inviteText(); as offer) {
+        <label>Send this invite (offer) to the guest</label>
+        <textarea id="offerOut" readonly rows="4">{{ offer }}</textarea>
+        <button (click)="copy(offer)">Copy</button>
+        <label>Paste the guest's answer</label>
+        <textarea #answerIn id="answerIn" rows="4"></textarea>
+        <button class="primary" [disabled]="busy()" (click)="acceptAnswer(answerIn.value)">Accept answer</button>
+      }
+      @if (acceptedText(); as a) {
+        <p class="muted">{{ a }}</p>
+      }
+    </section>
+  }
 }
 
-<div>
+<div class="videos">
   @if (localMedia.stream(); as local) {
-    <div style="display: inline-block; margin: 4px">
-      <video width="320" height="180" autoplay playsinline [muted]="true" [srcObject]="local"></video>
-      <br />me ({{ localMedia.source() }})
-    </div>
+    <figure>
+      <video autoplay playsinline [muted]="true" [srcObject]="local"></video>
+      <figcaption>me ({{ localMedia.source() }}){{ localMedia.videoEnabled() ? '' : ', camera off' }}</figcaption>
+    </figure>
   }
   @for (remote of remoteVideos(); track remote.stream.id) {
-    <div style="display: inline-block; margin: 4px">
-      <video width="320" height="180" autoplay playsinline [srcObject]="remote.stream"></video>
-      <br />{{ remote.name }} (via {{ short(remote.viaPeerId) }})
-    </div>
+    <figure>
+      <video autoplay playsinline [srcObject]="remote.stream"></video>
+      <figcaption>{{ remote.name }} (via {{ short(remote.viaPeerId) }})</figcaption>
+    </figure>
   }
 </div>
 
 @if (roomState.inRoom()) {
-  <table border="1" cellpadding="3">
+  <h3>Participants</h3>
+  <table>
     <tr>
       <th>Name</th><th>Id</th><th>Status</th><th>Relay</th><th>Successor #</th>
       <th>Eligibility</th><th>Control link</th><th>Media</th><th>Initiator</th>
     </tr>
     @for (p of participants(); track p.id) {
-      <tr>
+      <tr [class.lost]="p.status === 'Lost'">
         <td>{{ p.displayName }}{{ p.isSelf ? ' (me)' : '' }}</td>
         <td>{{ short(p.id) }}</td>
-        <td>{{ p.status }}{{ p.lostSince ? ' since ' + p.lostSince : '' }}</td>
+        <td>{{ p.status }}{{ p.lostSince ? ' since ' + p.lostSince.substring(11, 19) : '' }}</td>
         <td>{{ p.isRelay ? 'RELAY' : '' }}</td>
         <td>{{ p.successorIndex >= 0 ? p.successorIndex + 1 : '' }}</td>
         <td>{{ p.eligibility }}</td>
@@ -109,4 +125,9 @@
   </table>
 }
 
-<pre>{{ roomState.events().join('\n') }}</pre>
+<journal-component></journal-component>
+
+<details>
+  <summary>Debug log</summary>
+  <pre>{{ roomState.events().join('\n') }}</pre>
+</details>

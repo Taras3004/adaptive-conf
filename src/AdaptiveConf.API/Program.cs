@@ -83,6 +83,8 @@ builder.Services.AddSingleton<IRelayElector, RelayElector>();
 builder.Services.AddSingleton<ISystemMetricsReceiver, SystemMetricsReceiver>();
 builder.Services.AddSingleton<IEligibilityChecker, EligibilityChecker>();
 builder.Services.AddSingleton<IAuditRepository, AuditRepository>();
+builder.Services.AddSingleton(new ExperimentOptions { Port = port });
+builder.Services.AddSingleton<ExperimentRecorder>();
 
 // Сервіси Application
 builder.Services.AddApplicationDependencies();

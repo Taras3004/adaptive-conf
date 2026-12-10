@@ -1,4 +1,4 @@
-namespace AdaptiveConf.Application.Contracts;
+﻿namespace AdaptiveConf.Application.Contracts;
 
 // Серверні методи хабу FrontendHubConnection (викликає свій Angular-фронтенд)
 public static class FrontendHubMethods
@@ -12,4 +12,7 @@ public static class FrontendHubMethods
     public const string ReceiveFromNetwork = nameof(ReceiveFromNetwork); // PeerMessage, отриманий ControlChannel з мережі
     public const string LinkStateChanged = nameof(LinkStateChanged);
     public const string GetIceServers = nameof(GetIceServers);
+    public const string GetSessions = nameof(GetSessions); // журнал сесій (SQLite)
+    public const string GetSessionEvents = nameof(GetSessionEvents);
+    public const string ReportFailover = nameof(ReportFailover); // вимірювання часу відновлення (експеримент)
 }

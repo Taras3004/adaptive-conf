@@ -1,4 +1,4 @@
-using AdaptiveConf.Application.Contracts;
+﻿using AdaptiveConf.Application.Contracts;
 using AdaptiveConf.Application.Contracts.Commands;
 using AdaptiveConf.Application.Entities;
 using AdaptiveConf.Application.Enums;
@@ -73,11 +73,32 @@ public sealed class FakeAuditRepository : IAuditRepository
 {
     public List<AuditEntry> Entries { get; } = [];
 
+    public Dictionary<long, SessionRecord> Sessions { get; } = [];
+
     public Task AddAsync(AuditEntry entry, CancellationToken cancellationToken = default)
     {
         Entries.Add(entry);
         return Task.CompletedTask;
     }
+
+    public Task<long> StartSessionAsync(SessionRecord session, CancellationToken cancellationToken = default)
+    {
+        long id = Sessions.Count + 1;
+        Sessions[id] = session with { Id = id };
+        return Task.FromResult(id);
+    }
+
+    public Task UpdateSessionAsync(SessionRecord session, CancellationToken cancellationToken = default)
+    {
+        Sessions[session.Id] = session;
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<SessionRecord>> GetSessionsAsync(int limit, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<SessionRecord>>(Sessions.Values.OrderByDescending(s => s.Id).Take(limit).ToList());
+
+    public Task<IReadOnlyList<AuditEntry>> GetSessionEntriesAsync(long sessionId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AuditEntry>>(Entries);
 }
 
 public sealed class FakeSystemMetrics : ISystemMetricsReceiver
@@ -108,7 +129,7 @@ public sealed class Node
         Store = new RoomStateStore(RoomHub, Frontend, new RelayElector(), Metrics,
             new AuditService(new FakeAuditRepository(), Time), Self, room ?? new RoomOptions(), Time);
         Reconnection = new ReconnectionService(Store);
-        Failover = new FailoverHandler(Store);
+        Failover = new FailoverHandler(Store, Time);
         Heartbeat = new HeartbeatService(RoomHub, Store, Failover, Reconnection, Self, heartbeat ?? new HeartbeatOptions(), Time);
     }
 
